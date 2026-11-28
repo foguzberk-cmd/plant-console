@@ -20091,6 +20091,15 @@ function renderTxnTable(){
   var capped=groups.length>CAP;
   var shownGroups=capped?groups.slice(0,CAP):groups;
 
+  // Full line set per document, built in one pass. The grouped `g.lines` only
+  // holds the lines that passed the current filters — so when the Missing-lot
+  // filter is on, a physical count that touched many products shows as just
+  // its one needing-a-lot line. When a row is opened to assign lots we want the
+  // WHOLE transaction (every line, the real total) in view, so lots can be
+  // assigned one by one in context. Keyed by docId.
+  var _docLines={};
+  transactions.forEach(function(t){ if(t.docId){ (_docLines[t.docId]=_docLines[t.docId]||[]).push(t); } });
+
   var rows=shownGroups.map(function(g){
     if(g.isDoc){
       var ds=g.date?new Date(g.date+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}):'—';
@@ -20101,9 +20110,16 @@ function renderTxnTable(){
       var expanded=expandedTxn===g.docId;
       var typeBadge='<span class="type-badge type-'+g.type+'">'+(TXN_TYPES[g.type]||g.type)+'</span>';
       var _need=g.lines.filter(_txnNeedsLot).length;
+      // The whole transaction (every line sharing this docId), regardless of
+      // the current filters — this is what the expanded view and the "need
+      // lot #" link open so the full physical count / document is in view.
+      var fullLines=(_docLines[g.docId]||g.lines).slice();
+      fullLines.sort(function(a,b){ return (Number(a.lineNum)||0)-(Number(b.lineNum)||0); });
+      var fullNeed=fullLines.filter(_txnNeedsLot).length;
+      var fullTotalQty=fullLines.reduce(function(s,t){ return s+(Number(t.qty)||0); },0);
       var mainRow='<tr style="cursor:pointer'+(_need?';background:#fff4e5;box-shadow:inset 4px 0 0 #c4512c':'')+'" onclick="toggleTxnExpand(this.dataset.doc)" ondblclick="openEditDoc(this.dataset.doc)" data-doc="'+g.docId+'">'
         +'<td class="txn-date" style="white-space:nowrap;min-width:110px"><span style="display:inline-block;width:14px;color:var(--muted);transition:transform .15s;transform:rotate('+(expanded?'90deg':'0deg')+')">&#9656;</span>'+ds+'</td>'
-        +'<td><div class="txn-num">'+esc(g.num||'—')+(_need?' <span style="margin-left:6px;padding:1px 7px;border-radius:999px;background:#c4512c;color:#fff;font-size:10.5px;font-weight:700;font-family:var(--sans,inherit)">'+_need+' need lot #</span>':'')+'</div><div class="txn-desc">'+itemCount+' item'+(itemCount!==1?'s':'')+(g.desc&&g.desc!=='Opening count'?' · '+esc(g.desc):'')+'</div></td>'
+        +'<td><div class="txn-num">'+esc(g.num||'—')+(_need?' <span onclick="event.stopPropagation();openTxnForLots(this.getAttribute(\'data-doc\'))" data-doc="'+esc(g.docId)+'" title="Open the full transaction and assign lots one by one" style="margin-left:6px;padding:1px 7px;border-radius:999px;background:#c4512c;color:#fff;font-size:10.5px;font-weight:700;font-family:var(--sans,inherit);cursor:pointer;text-decoration:underline;text-underline-offset:2px">'+(fullNeed||_need)+' need lot #</span>':'')+'</div><div class="txn-desc">'+itemCount+' item'+(itemCount!==1?'s':'')+(g.desc&&g.desc!=='Opening count'?' · '+esc(g.desc):'')+'</div></td>'
         +'<td>'+typeBadge+'</td>'
         +'<td style="font-family:var(--mono);font-size:12px;font-weight:700;text-align:right;color:var(--cold)">'+valStr+'</td>'
         +'<td style="text-align:right;position:relative">'
@@ -20111,7 +20127,7 @@ function renderTxnTable(){
         +'</td></tr>';
       var detailRow='';
       if(expanded){
-        var lineRows=g.lines.map(function(t){
+        var lineRows=fullLines.map(function(t){
           var it=items.find(function(x){return x.id===t.itemId;});
           // Falling back straight to t.itemId here is what showed the raw
           // "__acct_bill_40277_2__" placeholder — that string was only ever
@@ -20152,7 +20168,8 @@ function renderTxnTable(){
             +'<td style="font-family:var(--mono);font-size:12px;text-align:right">'+fmtMoney(price)+' &middot; <b>$'+lv.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})+'</b></td>'
             +'<td></td></tr>';
         }).join('');
-        detailRow='<tr><td colspan="5" style="padding:0"><table style="width:100%;border-collapse:collapse"><tbody>'+lineRows+'</tbody></table></td></tr>';
+        var hdrRow='<tr style="background:#faf6ee"><td></td><td colspan="4" style="padding:7px 12px;font-size:12px;color:var(--muted)">Full transaction · '+fullLines.length+' line'+(fullLines.length!==1?'s':'')+' · net '+fmtNum2(fullTotalQty)+' lbs'+(fullNeed?' · <b style="color:#c4512c">'+fullNeed+' still need'+(fullNeed!==1?'':'s')+' a lot #</b> — assign each below':' · all lots assigned ✓')+'</td></tr>';
+        detailRow='<tr><td colspan="5" style="padding:0"><table style="width:100%;border-collapse:collapse"><tbody>'+hdrRow+lineRows+'</tbody></table></td></tr>';
       }
       return mainRow+detailRow;
     } else {
@@ -20208,6 +20225,23 @@ function toggleTxnExpand(id){
   expandedTxn = (expandedTxn===id) ? null : id;
   renderTxnTable();
 }
+// Open a transaction straight into its lot-assignment view: expand it (showing
+// every line of the whole document), scroll it into view, and focus the first
+// still-empty lot box so lots can be assigned one by one. Called from the
+// "need lot #" badge and from the "assign in Transactions ›" links.
+function openTxnForLots(id){
+  if(!id) return;
+  expandedTxn = id;
+  renderTxnTable();
+  setTimeout(function(){
+    var wrap=document.getElementById('txnTableWrap'); if(!wrap) return;
+    var row=wrap.querySelector('tr[data-doc="'+id+'"]')||wrap.querySelector('tr[data-txn="'+id+'"]');
+    if(row&&row.scrollIntoView){ try{ row.scrollIntoView({block:'center',behavior:'smooth'}); }catch(e){ row.scrollIntoView(); } }
+    var boxes=wrap.querySelectorAll('input[data-txnlot]');
+    for(var i=0;i<boxes.length;i++){ if(!String(boxes[i].value||'').trim()){ try{ boxes[i].focus(); }catch(e){} break; } }
+  },60);
+}
+window.openTxnForLots=openTxnForLots;
 
 function toggleItemMenu(e,itemId){
   e.stopPropagation();
@@ -22133,7 +22167,14 @@ function _itemMissingLotCount(it){ return transactions.filter(function(t){ retur
 function goAssignLotsInTransactions(itemName){
   _txnMissingOnly=true;
   select('transactions');
-  setTimeout(function(){ var s=document.getElementById('txnSearch'); if(s){ s.value=itemName||''; } var c=document.getElementById('txnMissingLot'); if(c) c.checked=true; try{ renderTxnTable(); }catch(e){} },50);
+  setTimeout(function(){
+    var s=document.getElementById('txnSearch'); if(s){ s.value=itemName||''; }
+    var c=document.getElementById('txnMissingLot'); if(c) c.checked=true;
+    try{ renderTxnTable(); }catch(e){}
+    // Land ready to assign: open the first matching transaction into its
+    // lot-assignment view (full document + focus the first empty lot box).
+    try{ var w=document.getElementById('txnTableWrap'); var first=w&&(w.querySelector('tr[data-doc]')||w.querySelector('tr[data-txn]')); if(first){ openTxnForLots(first.getAttribute('data-doc')||first.getAttribute('data-txn')); } }catch(e){}
+  },50);
 }
 window.goAssignLotsInTransactions=goAssignLotsInTransactions;
 function _itemLotSubRowsHtml(it,ncols){

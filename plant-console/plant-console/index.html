@@ -20471,6 +20471,92 @@ function closeReportModal(){
   document.getElementById('reportModal').classList.add('hidden');
 }
 
+// Per-lot history: every movement tagged to one lot (or, for '__unknown__',
+// every lot-tracked movement with NO lot), with the quantity attributed to the
+// lot, a running balance, and where the lot came from. Reuses the report modal.
+function viewLotHistory(itemId, lotKey){
+  closeAllTxnMenus();
+  var it=items.find(function(x){return x.id===itemId;});
+  if(!it) return;
+  var isUnknown=(String(lotKey)==='__unknown__');
+  var lotUpper=isUnknown?null:String(lotKey).trim().toUpperCase();
+  var recs=[];
+  transactions.forEach(function(t){
+    if(t.itemId!==itemId||!_lotTrackedTxn(t)) return;
+    var e=_effectiveTxnLots(t);
+    if(isUnknown){
+      if(e&&!e.unassigned) return; // has a lot → not part of the Unknown bucket
+      recs.push({t:t, qty:Math.abs(Number(t.qty)||0), out:_txnSigned(t)<0, source:''});
+    } else {
+      if(!e||e.unassigned) return;
+      e.lots.forEach(function(l){ if(String(l.lot).trim().toUpperCase()!==lotUpper) return; recs.push({t:t, qty:Math.abs(Number(l.qty)||0), out:_txnSigned(t)<0, source:e.source}); });
+    }
+  });
+  recs.sort(function(a,b){ var da=a.t.date||'', db=b.t.date||''; if(da!==db) return da<db?-1:1; return txnSortTime(a.t)-txnSortTime(b.t); });
+  var running=0, totIn=0, totOut=0;
+  var rows=recs.map(function(r){
+    running += r.out?-r.qty:r.qty;
+    if(r.out) totOut+=r.qty; else totIn+=r.qty;
+    var t=r.t;
+    var ds=t.date?new Date(t.date+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}):'—';
+    if(t.time) ds+='<div style="font-size:10px;color:var(--muted)">'+t.time+'</div>';
+    var who=t.desc?esc(String(t.desc).replace(/^Inventory Adjust.*/,'Physical count').slice(0,42)):'';
+    var openArg=t.docId?('\''+t.docId+'\',true'):('\''+t.id+'\',false');
+    var src=r.source==='order'?'from order':(r.source==='txn'?'assigned':'');
+    return '<tr style="cursor:pointer" onclick="openBillFromReport('+openArg+')" title="Open this transaction">'
+      +'<td style="font-size:12px">'+ds+'</td>'
+      +'<td style="font-family:var(--mono);font-size:11px;color:var(--cold);text-decoration:underline">'+esc(t.num||'—')+(who?'<div style="font-size:10px;color:var(--muted);text-decoration:none">'+who+'</div>':'')+'</td>'
+      +'<td><span class="type-badge type-'+t.type+'">'+(TXN_TYPES[t.type]||t.type)+'</span></td>'
+      +'<td style="font-family:var(--mono);font-size:12px;text-align:right;color:#1a7a3c">'+(r.out?'':'+'+fmtNum2(r.qty))+'</td>'
+      +'<td style="font-family:var(--mono);font-size:12px;text-align:right;color:#c23b33">'+(r.out?'-'+fmtNum2(r.qty):'')+'</td>'
+      +'<td style="font-family:var(--mono);font-size:12px;text-align:right;font-weight:700">'+fmtNum2(running)+'</td>'
+      +'<td style="font-size:11px;color:var(--muted)">'+src+'</td>'
+      +'</tr>';
+  }).reverse().join('');
+  var net=Math.round((totIn-totOut)*1000)/1000;
+  var body=document.getElementById('reportBody');
+  var title=isUnknown?'Unknown lot # — unlotted movements':('Lot #'+esc(String(lotKey)));
+  body.innerHTML=''
+    +'<div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:4px">'
+      +'<div><div style="font-family:var(--mono);font-size:10px;letter-spacing:.16em;text-transform:uppercase;color:var(--cold)">Lot history</div>'
+      +'<h2 style="margin:6px 0 2px;font-size:22px">'+title+'</h2>'
+      +'<div style="color:var(--muted);font-size:13px">'+esc(it.name)+'</div></div>'
+      +'<button class="btn" onclick="closeReportModal()" style="flex-shrink:0">Close</button>'
+    +'</div>';
+  if(!recs.length){
+    body.innerHTML+='<div class="txn-empty" style="margin-top:20px"><p>No movements found for this '+(isUnknown?'product':'lot')+'.</p></div>';
+  } else {
+    var tile=function(label,val,color){ return '<div style="flex:1;min-width:110px;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:12px 14px"><div style="font-family:var(--mono);font-size:9px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted)">'+label+'</div><div style="font-size:20px;font-weight:700;margin-top:2px'+(color?';color:'+color:'')+'">'+val+'</div></div>'; };
+    body.innerHTML+=''
+      +'<div style="display:flex;gap:14px;margin:18px 0 14px;flex-wrap:wrap">'
+        +tile('Movements', recs.length, '')
+        +tile('Received in', fmtNum2(totIn), '#1a7a3c')
+        +tile('Shipped out', fmtNum2(totOut), '#c23b33')
+        +tile(isUnknown?'Net (unassigned)':'Net balance', fmtNum2(net), '')
+      +'</div>'
+      +'<table class="txn-table"><thead><tr><th>Date</th><th>Transaction</th><th>Type</th><th style="text-align:right">In</th><th style="text-align:right">Out</th><th style="text-align:right">Running</th><th>Lot source</th></tr></thead><tbody>'+rows+'</tbody></table>';
+  }
+  document.getElementById('reportModal').classList.remove('hidden');
+}
+window.viewLotHistory=viewLotHistory;
+
+// Three-dots menu for a lot sub-row on the Items tab (mirrors the product menu).
+function toggleLotMenu(e,itemId,lot){
+  e.stopPropagation();
+  closeAllTxnMenus();
+  var rect=e.currentTarget.getBoundingClientRect();
+  var it=items.find(function(x){return x.id===itemId;});
+  var nameJs=it?_jsStrEsc(it.name):'';
+  var isUnknown=(String(lot)==='__unknown__');
+  var menu=document.createElement('div'); menu.className='txn-menu';
+  menu.style.cssText='position:fixed;top:'+(rect.bottom+4)+'px;left:'+(rect.left-180)+'px;background:var(--panel);border:1.5px solid var(--line);border-radius:10px;box-shadow:0 8px 30px rgba(0,0,0,.18);z-index:9999;min-width:210px;overflow:hidden';
+  menu.innerHTML=''
+    +'<button onclick="viewLotHistory(\''+esc(itemId)+'\',\''+_jsStrEsc(String(lot))+'\')" style="display:flex;align-items:center;gap:10px;width:100%;padding:11px 16px;border:none;background:none;cursor:pointer;font-family:var(--sans);font-size:13px;color:var(--ink);text-align:left"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:15px;height:15px;stroke:var(--cold)"><path d="M12 8v4l3 3M3.05 11a9 9 0 1 1 .5 4"/><path d="M3 4v5h5"/></svg>View '+(isUnknown?'unlotted movements':'lot history')+'</button>'
+    +'<button onclick="closeAllTxnMenus();goAssignLotsInTransactions(\''+nameJs+'\',{all:true})" style="display:flex;align-items:center;gap:10px;width:100%;padding:11px 16px;border:none;border-top:1px solid var(--line);background:none;cursor:pointer;font-family:var(--sans);font-size:13px;color:var(--ink);text-align:left"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:15px;height:15px;stroke:#0f6e40"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>Assign lots in Transactions</button>';
+  document.body.appendChild(menu);
+}
+window.toggleLotMenu=toggleLotMenu;
+
 function toggleTxnMenu(e,id){
   e.stopPropagation();
   closeAllTxnMenus();
@@ -22225,7 +22311,9 @@ function _itemLotSubRowsHtml(it,ncols){
   var qtyCell=function(v){ return '<td style="font-family:var(--mono);font-size:12.5px;text-align:right;'+(v<0?'color:#c0392b':'')+'">'+fmtNum2(v)+'</td>'; };
   var rest=function(html){ return '<td colspan="'+Math.max(1,ncols-4)+'" style="font-size:12px">'+(html||'')+'</td>'; };
   var nameJs=esc(it.name).replace(/'/g,"\\'");
-  var out=b.rows.map(function(r){ return '<tr class="lot-subrow" style="background:var(--bg)" title="In '+fmtNum2(r.inQty)+' − out '+fmtNum2(r.outQty)+'"><td></td><td style="padding-left:28px;font-size:12.5px;font-weight:600">↳ Lot #'+esc(r.lot)+'</td><td></td>'+qtyCell(r.net)+rest('')+'</tr>'; }).join('');
+  // Three-dots menu on a lot row (mirrors the product menu) → view lot history.
+  var lotDots=function(lotArg){ return '<button class="dots-btn" aria-label="Lot actions" title="Lot actions" onclick="toggleLotMenu(event,\''+esc(it.id)+'\',\''+String(lotArg).replace(/'/g,"\\'")+'\')"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:18px;height:18px;stroke:var(--muted)"><circle cx="12" cy="5" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="12" cy="19" r="1.5"/></svg></button>'; };
+  var out=b.rows.map(function(r){ return '<tr class="lot-subrow" style="background:var(--bg)" title="In '+fmtNum2(r.inQty)+' − out '+fmtNum2(r.outQty)+'"><td></td><td style="padding-left:28px;font-size:12.5px;font-weight:600">↳ Lot #'+esc(r.lot)+'</td><td></td>'+qtyCell(r.net)+rest('<div style="display:flex;justify-content:flex-end;align-items:center">'+lotDots(r.lot)+'</div>')+'</tr>'; }).join('');
   if(Math.abs(b.unknown)>0.0005 || miss || unlot){
     // The Unknown-lot balance is QuickBooks on-hand − the sum of the assigned
     // lot balances: product that moved without being tied to a lot. Link to
@@ -22234,7 +22322,7 @@ function _itemLotSubRowsHtml(it,ncols){
     var link=unlot?'<a href="#" onclick="goAssignLotsInTransactions(\''+nameJs+'\',{all:true});return false" style="color:#c4512c;font-weight:700">'+unlot+' movement'+(unlot!==1?'s':'')+' not tied to a lot — assign in Transactions ›</a>'
       :(miss?'<a href="#" onclick="goAssignLotsInTransactions(\''+nameJs+'\',{all:true});return false" style="color:#c4512c;font-weight:700">assign in Transactions ›</a>':'');
     out+='<tr class="lot-subrow" style="background:var(--bg)"><td></td><td style="padding-left:28px;font-size:12.5px;color:var(--muted);font-style:italic">↳ Unknown lot #</td><td></td>'+qtyCell(b.unknown)
-      +rest(link)+'</tr>';
+      +rest('<div style="display:flex;justify-content:space-between;align-items:center;gap:10px"><span>'+(link||'')+'</span>'+lotDots('__unknown__')+'</div>')+'</tr>';
   }
   return out;
 }

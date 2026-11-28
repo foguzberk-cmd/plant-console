@@ -20660,11 +20660,58 @@ function openEditDoc(docId){
     }
     document.getElementById('oc-unit-'+idx).value=ln.unit||'lbs';
     if(document.getElementById('oc-price-'+idx)) document.getElementById('oc-price-'+idx).value=ln.unitPrice||'';
+    _appendEditLotControl(idx, ln);
   });
   if(isAdjustEdit) updateAllPhysicalDiffs();
   document.getElementById('txnModal').classList.remove('hidden');
   makeDraggable('txnModalPanel','txnDragHandle');
 }
+// Lot # editor shown under a GYRO/SUJUK product line in the Edit-transaction
+// modal. Only for existing lines (ln.id present) — a lot is tied to a saved
+// transaction. Saves immediately through the same lot API the Transactions list
+// uses, so it's independent of the "Save transaction" button and never touches
+// the bill's qty/price save path.
+function _appendEditLotControl(idx, ln){
+  if(!ln || !ln.id) return;
+  var it=items.find(function(x){return x.id===ln.itemId;});
+  if(!it || !_isGyroItem(it) || !_lotTrackedTxn(ln)) return;
+  if(!hasPerm('editTxns')) return;
+  var lineEl=document.getElementById('oc-line-'+idx); if(!lineEl) return;
+  var e=_effectiveTxnLots(ln);
+  var wrap=document.createElement('div');
+  wrap.className='oc-lot-row';
+  wrap.style.cssText='grid-column:1 / -1;display:flex;align-items:center;gap:8px;margin:-2px 0 2px 2px;font-size:12px;flex-wrap:wrap';
+  if(e && e.lots && e.lots.length>1){
+    wrap.innerHTML='<span style="color:var(--muted)">Lot #:</span> <span style="font-family:var(--mono);font-weight:700">'+e.lots.map(function(l){return esc(l.lot)+' ('+fmtNum2(l.qty)+')';}).join(', ')+'</span>'
+      +' <a href="#" onclick="closeTxnModal();openTxnLotSplit(\''+_jsStrEsc(ln.id)+'\');return false" style="color:var(--cold);font-size:11px">edit split ›</a>';
+  } else {
+    var cur=(e&&e.lots&&e.lots[0])?e.lots[0].lot:'';
+    var listId='oc-lotlist-'+idx;
+    var opts=_allSavedLots().map(function(l){return '<option value="'+esc(l)+'">';}).join('');
+    wrap.innerHTML='<label for="oc-lot-'+idx+'" style="color:var(--muted)">Lot #:</label>'
+      +'<input list="'+listId+'" id="oc-lot-'+idx+'" value="'+esc(cur)+'" placeholder="Type or pick a lot…" autocomplete="off" '
+      +'onchange="saveEditLineLot(this,\''+_jsStrEsc(ln.id)+'\')" '
+      +'style="width:160px;padding:5px 8px;border:1.5px solid '+(cur?'#1a7a3c':'var(--line)')+';border-radius:7px;font-size:12px;font-family:var(--mono);background:'+(cur?'#eaf6ee':'var(--bg)')+';color:var(--ink);outline:none">'
+      +'<datalist id="'+listId+'">'+opts+'</datalist>'
+      +'<span class="lot-save-tick" style="color:#1a7a3c;font-weight:700;opacity:'+(cur?'1':'0')+'">✓</span>';
+  }
+  lineEl.appendChild(wrap);
+}
+async function saveEditLineLot(inp, txnId){
+  var v=String(inp.value||'').trim();
+  inp.disabled=true;
+  try{
+    await _postTxnLots(txnId, v?[{lot:v}]:[]);
+    inp.disabled=false; inp.style.borderColor=v?'#1a7a3c':'var(--line)'; inp.style.background=v?'#eaf6ee':'var(--bg)';
+    var tick=inp.parentElement&&inp.parentElement.querySelector('.lot-save-tick'); if(tick) tick.style.opacity=v?'1':'0';
+    notify(v?('Lot '+v+' saved.'):'Lot cleared.',{kind:'success'});
+    try{ renderTxnTable(); }catch(e){}
+  }catch(e){
+    inp.disabled=false; inp.style.borderColor='#c0392b'; inp.style.background='#fdecea'; inp.title='Not saved: '+e.message;
+    notify('Could not save the lot: '+e.message,{kind:'error'});
+  }
+}
+window.saveEditLineLot=saveEditLineLot;
 function populateLocSelects(){const opts=storages.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join('');document.getElementById('t-loc-out').innerHTML=`<option value="">— select —</option><option value="external">External / Supplier</option>${opts}`;document.getElementById('t-loc-in').innerHTML=`<option value="">— select —</option><option value="external">External / Customer</option>${opts}`;}
 function onTxnTypeChange(){
   var type=document.getElementById('t-type').value;

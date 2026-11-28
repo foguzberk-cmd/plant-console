@@ -22148,13 +22148,24 @@ function _lotCacheFresh(){
   _lotCache={key:key,baseline:baseline,orderLot:orderLot,byFp:byFp};
   return _lotCache;
 }
+// A single-lot assignment means "this whole line is this lot." The typed-in
+// form (saveTxnLot) stores only {lot} with no qty, but the lot-balance math
+// reads each lot entry's own qty — so a missing qty was silently counted as 0
+// and the line never drew its lot up/down (a shipment assigned a lot didn't
+// reduce it, leaving a phantom Unknown-lot gap). Backfill the line's own |qty|
+// for a lone qty-less lot, exactly as the order-matched path already does.
+function _lotQtyFill(lots,t){
+  if(!Array.isArray(lots)) return lots;
+  if(lots.length===1){ var l0=lots[0]; if(l0&&(l0.qty===undefined||l0.qty===null||l0.qty==='')) return [{lot:l0.lot,qty:Math.abs(Number(t.qty)||0)}]; }
+  return lots;
+}
 function _effectiveTxnLots(t){
   var e=txnLots[t.id];
   if(e&&e.unassigned) return {lots:[],source:'txn',unassigned:true};
-  if(e&&Array.isArray(e.lots)&&e.lots.length) return {lots:e.lots,source:'txn'};
+  if(e&&Array.isArray(e.lots)&&e.lots.length) return {lots:_lotQtyFill(e.lots,t),source:'txn'};
   var f=(_lotCacheFresh().byFp||{})[(t.docId||'')+'|'+(t.itemId||'')+'|'+Number(t.qty)];
   if(f&&f.unassigned) return {lots:[],source:'txn',unassigned:true};
-  if(f&&Array.isArray(f.lots)&&f.lots.length) return {lots:f.lots,source:'txn'};
+  if(f&&Array.isArray(f.lots)&&f.lots.length) return {lots:_lotQtyFill(f.lots,t),source:'txn'};
   var ol=_lotCacheFresh().orderLot[t.id]; if(ol) return {lots:[{lot:ol,qty:Math.abs(Number(t.qty)||0)}],source:'order'};
   return null;
 }

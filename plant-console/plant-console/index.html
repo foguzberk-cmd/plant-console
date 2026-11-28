@@ -19976,7 +19976,8 @@ function renderTransactions(){
       <input type="date" id="txnDateFrom" onchange="renderTxnTable()" title="From date" style="padding:8px 10px;border:1.5px solid var(--line);border-radius:9px;font-size:13px;background:var(--bg);color:var(--ink);outline:none"/>
       <span style="color:var(--muted);font-size:12px">to</span>
             <input type="date" id="txnDateTo" onchange="renderTxnTable()" title="To date" style="padding:8px 10px;border:1.5px solid var(--line);border-radius:9px;font-size:13px;background:var(--bg);color:var(--ink);outline:none"/>
-      <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;white-space:nowrap"><input type="checkbox" id="txnMissingLot" onchange="_txnMissingOnly=this.checked;renderTxnTable()"> Missing lot # only <span id="txnMissingCount" style="color:#c4512c;font-weight:700"></span></label>
+      <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;white-space:nowrap"><input type="checkbox" id="txnMissingLot" onchange="_txnMissingOnly=this.checked;_txnUnlottedAll=false;renderTxnTable()"> Missing lot # only <span id="txnMissingCount" style="color:#c4512c;font-weight:700"></span></label>
+      <span id="txnUnlottedNote" style="font-size:12px;color:#c4512c;font-weight:600;white-space:nowrap"></span>
       <button class="btn btn-sm" onclick="clearTxnFilters()">Clear</button>
     </div>
     <div class="txn-table-wrap" id="txnTableWrap"></div>`;
@@ -19986,6 +19987,7 @@ function renderTransactions(){
 function clearTxnFilters(){
   var ids=['txnSearch','txnTypeFilter','txnDateFrom','txnDateTo'];
   ids.forEach(function(id){var el=document.getElementById(id);if(el)el.value='';});
+  _txnUnlottedAll=false; // leave the product-reconciliation (show-all-unlotted) mode
   renderTxnTable();
 }
 // Returns a comparable epoch-ms value for ordering a transaction within a day.
@@ -20039,10 +20041,10 @@ function renderTxnTable(){
   // Pre-filter individual transactions
   var itemNameCache={};
   function itemName(id){ if(itemNameCache[id]!==undefined) return itemNameCache[id]; var it=items.find(function(x){return x.id===id;}); itemNameCache[id]=it?it.name.toLowerCase():''; return itemNameCache[id]; }
-  var _mc=document.getElementById('txnMissingCount'); if(_mc){ var _mn=transactions.filter(_txnNeedsLot).length; _mc.textContent=_mn?'('+_mn+')':''; }
+  var _mc=document.getElementById('txnMissingCount'); if(_mc){ var _mn=transactions.filter(_txnNeedsLotView).length; _mc.textContent=_mn?'('+_mn+')':''; }
   var _mo=document.getElementById('txnMissingLot'); if(_mo) _mo.checked=_txnMissingOnly;
   var filtered=transactions.filter(function(t){
-    if(_txnMissingOnly && !_txnNeedsLot(t)) return false;
+    if(_txnMissingOnly && !_txnNeedsLotView(t)) return false;
     // "doc:X" values filter by the underlying QuickBooks document type
     // (Bill/Invoice/SalesReceipt/CreditMemo/VendorCredit) rather than the
     // inventory-movement type — e.g. "Bill" and "Receive" aren't the same
@@ -20058,6 +20060,18 @@ function renderTxnTable(){
     }
     return true;
   });
+
+  // Product-reconciliation readout: when showing every unlotted line (reached
+  // from an item's Unknown-lot link), show the net still-unlotted quantity and
+  // line count for what's on screen, so assigning lots visibly closes the gap.
+  var _un=document.getElementById('txnUnlottedNote');
+  if(_un){
+    if(_txnUnlottedAll){
+      var _unLines=filtered.filter(_txnUnlotted);
+      var _unNet=_unLines.reduce(function(s,t){ return s+_txnSigned(t); },0);
+      _un.textContent=_unLines.length?('· showing all unlotted movements (incl. before the last count) — net '+fmtNum2(_unNet)+' lbs across '+_unLines.length+' line'+(_unLines.length!==1?'s':'')+' left to assign'):'· all unlotted movements now have a lot ✓';
+    } else { _un.textContent=''; }
+  }
 
   // Group transactions: any with a docId group into one bill; others standalone
   var groups=[];
@@ -20109,13 +20123,13 @@ function renderTxnTable(){
       var itemCount=g.lines.length;
       var expanded=expandedTxn===g.docId;
       var typeBadge='<span class="type-badge type-'+g.type+'">'+(TXN_TYPES[g.type]||g.type)+'</span>';
-      var _need=g.lines.filter(_txnNeedsLot).length;
+      var _need=g.lines.filter(_txnNeedsLotView).length;
       // The whole transaction (every line sharing this docId), regardless of
       // the current filters — this is what the expanded view and the "need
       // lot #" link open so the full physical count / document is in view.
       var fullLines=(_docLines[g.docId]||g.lines).slice();
       fullLines.sort(function(a,b){ return (Number(a.lineNum)||0)-(Number(b.lineNum)||0); });
-      var fullNeed=fullLines.filter(_txnNeedsLot).length;
+      var fullNeed=fullLines.filter(_txnNeedsLotView).length;
       var fullTotalQty=fullLines.reduce(function(s,t){ return s+(Number(t.qty)||0); },0);
       var mainRow='<tr style="cursor:pointer'+(_need?';background:#fff4e5;box-shadow:inset 4px 0 0 #c4512c':'')+'" onclick="toggleTxnExpand(this.dataset.doc)" ondblclick="openEditDoc(this.dataset.doc)" data-doc="'+g.docId+'">'
         +'<td class="txn-date" style="white-space:nowrap;min-width:110px"><span style="display:inline-block;width:14px;color:var(--muted);transition:transform .15s;transform:rotate('+(expanded?'90deg':'0deg')+')">&#9656;</span>'+ds+'</td>'
@@ -20161,7 +20175,7 @@ function renderTxnTable(){
             lv=q*price;
           }
           if(!price && q && lv) price=lv/q;
-          return '<tr style="background:'+(_txnNeedsLot(t)?'#fff4e5':'var(--bg)')+'">'
+          return '<tr style="background:'+(_txnNeedsLotView(t)?'#fff4e5':'var(--bg)')+'">'
             +'<td></td>'
             +'<td style="padding-left:24px;font-size:12.5px">'+esc(nm)+(it&&it.sku?' <span style="font-family:var(--mono);font-size:10px;color:var(--cold)">'+esc(it.sku)+'</span>':'')+_txnLotCellHtml(t)+'</td>'
             +'<td style="font-family:var(--mono);font-size:12px;color:var(--muted)">'+fmtNum2(q)+' '+(t.unit||'lbs')+'</td>'
@@ -22150,6 +22164,20 @@ function _txnNeedsLot(t){
   var b=_lotCacheFresh().baseline[t.itemId];
   return !(b && d<b); // dated before the product's latest inventory adjustment → no longer needed
 }
+// Broader than _txnNeedsLot: ANY lot-tracked line with no lot assigned, of any
+// date. This is the full set that makes up an item's "Unknown lot #" balance
+// (QuickBooks on-hand − sum of assigned-lot balances) — including the older,
+// pre-physical-count shipments that _txnNeedsLot intentionally stops flagging.
+// Used only when reconciling one product from the Items tab's Unknown-lot link,
+// so the whole gap can be assigned to lots and driven to zero.
+function _txnUnlotted(t){ return _lotTrackedTxn(t) && !_effectiveTxnLots(t); }
+// When true, the Transactions "Missing lot #" view shows every unlotted line
+// (via _txnUnlotted) instead of only the recently-flagged ones (_txnNeedsLot).
+// Turned on only by goAssignLotsInTransactions(name,{all:true}); any manual use
+// of the Missing checkbox or Clear turns it back off.
+var _txnUnlottedAll=false;
+function _txnNeedsLotView(t){ return _txnUnlottedAll ? _txnUnlotted(t) : _txnNeedsLot(t); }
+function _itemUnlottedCount(it){ return transactions.filter(function(t){ return t.itemId===it.id && _txnUnlotted(t); }).length; }
 // Items breakdown, from transactions
 function _lotNetBreakdown(it){
   var rec={}, order=[];
@@ -22164,8 +22192,10 @@ function _lotNetBreakdown(it){
   return {rows:rows, lotsTotal:Math.round(lotsTotal*1000)/1000, unknown:Math.round((qb-lotsTotal)*1000)/1000, qb:qb};
 }
 function _itemMissingLotCount(it){ return transactions.filter(function(t){ return t.itemId===it.id && _txnNeedsLot(t); }).length; }
-function goAssignLotsInTransactions(itemName){
+function goAssignLotsInTransactions(itemName, opts){
+  opts=opts||{};
   _txnMissingOnly=true;
+  _txnUnlottedAll=!!opts.all; // {all:true} = also reach pre-count unlotted shipments
   select('transactions');
   setTimeout(function(){
     var s=document.getElementById('txnSearch'); if(s){ s.value=itemName||''; }
@@ -22179,15 +22209,21 @@ function goAssignLotsInTransactions(itemName){
 window.goAssignLotsInTransactions=goAssignLotsInTransactions;
 function _itemLotSubRowsHtml(it,ncols){
   if(!_isGyroItem(it)) return '';
-  var b=_lotNetBreakdown(it), miss=_itemMissingLotCount(it);
-  if(!b.rows.length && !miss) return '';
+  var b=_lotNetBreakdown(it), miss=_itemMissingLotCount(it), unlot=_itemUnlottedCount(it);
+  if(!b.rows.length && !miss && !unlot) return '';
   var qtyCell=function(v){ return '<td style="font-family:var(--mono);font-size:12.5px;text-align:right;'+(v<0?'color:#c0392b':'')+'">'+fmtNum2(v)+'</td>'; };
   var rest=function(html){ return '<td colspan="'+Math.max(1,ncols-4)+'" style="font-size:12px">'+(html||'')+'</td>'; };
   var nameJs=esc(it.name).replace(/'/g,"\\'");
   var out=b.rows.map(function(r){ return '<tr class="lot-subrow" style="background:var(--bg)" title="In '+fmtNum2(r.inQty)+' − out '+fmtNum2(r.outQty)+'"><td></td><td style="padding-left:28px;font-size:12.5px;font-weight:600">↳ Lot #'+esc(r.lot)+'</td><td></td>'+qtyCell(r.net)+rest('')+'</tr>'; }).join('');
-  if(Math.abs(b.unknown)>0.0005 || miss){
+  if(Math.abs(b.unknown)>0.0005 || miss || unlot){
+    // The Unknown-lot balance is QuickBooks on-hand − the sum of the assigned
+    // lot balances: product that moved without being tied to a lot. Link to
+    // ALL unlotted movements (not just the recently-flagged ones) so the whole
+    // gap can be assigned to lots — {all:true}.
+    var link=unlot?'<a href="#" onclick="goAssignLotsInTransactions(\''+nameJs+'\',{all:true});return false" style="color:#c4512c;font-weight:700">'+unlot+' movement'+(unlot!==1?'s':'')+' not tied to a lot — assign in Transactions ›</a>'
+      :(miss?'<a href="#" onclick="goAssignLotsInTransactions(\''+nameJs+'\',{all:true});return false" style="color:#c4512c;font-weight:700">assign in Transactions ›</a>':'');
     out+='<tr class="lot-subrow" style="background:var(--bg)"><td></td><td style="padding-left:28px;font-size:12.5px;color:var(--muted);font-style:italic">↳ Unknown lot #</td><td></td>'+qtyCell(b.unknown)
-      +rest(miss?'<a href="#" onclick="goAssignLotsInTransactions(\''+nameJs+'\');return false" style="color:#c4512c;font-weight:700">'+miss+' transaction'+(miss!==1?'s':'')+' need a lot # — assign in Transactions ›</a>':'')+'</tr>';
+      +rest(link)+'</tr>';
   }
   return out;
 }
@@ -22203,7 +22239,7 @@ function renderLotMissingPanel(){
 // Transactions: the lot cell on a product line
 function _txnLotCellHtml(t){
   if(!_lotTrackedTxn(t)) return '';
-  var e=_effectiveTxnLots(t), can=hasPerm('editTxns'), need=_txnNeedsLot(t);
+  var e=_effectiveTxnLots(t), can=hasPerm('editTxns'), need=_txnNeedsLotView(t);
   var chips=e&&e.unassigned?'<span style="display:inline-block;margin-right:4px;padding:1px 7px;border-radius:999px;background:#f1f3f4;color:#6b7280;font-size:11px;font-weight:700">Unassigned</span>':e?e.lots.map(function(l){ return '<span style="display:inline-block;margin-right:4px;padding:1px 7px;border-radius:999px;background:#e6f1f6;color:#1f5f73;font-size:11px;font-weight:700">Lot '+esc(l.lot)+(e.lots.length>1?' · '+fmtNum2(l.qty):'')+'</span>'; }).join('')+(e.source==='order'?'<span style="font-size:10.5px;color:var(--muted)">from order</span>':''):'';
   if(!can) return ' '+chips+(need?'<span style="color:#c4512c;font-weight:700;font-size:11.5px">needs lot #</span>':'');
   var cur=e&&e.unassigned?'Unassigned':(e&&e.source==='txn'&&e.lots.length===1?e.lots[0].lot:'');

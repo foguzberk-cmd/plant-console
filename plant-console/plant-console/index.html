@@ -22169,7 +22169,7 @@ function _txnLotCellHtml(t){
   var sugg=_lotSuggestionsTxn(t);
   return '<div onclick="event.stopPropagation()" style="display:inline-flex;align-items:center;gap:6px;margin-left:10px;flex-wrap:wrap">'
     +(e&&(e.lots.length>1||e.source==='order')?chips:'')
-    +(!e||e.unassigned||(e.source==='txn'&&e.lots.length===1)?'<input type="text" list="dl-tl-'+esc(t.id)+'" value="'+esc(cur)+'" placeholder="Lot #" aria-label="Lot # for this line" data-txnlot="'+esc(t.id)+'" onchange="saveTxnLot(\''+esc(t.id)+'\',this.value,this)" title="'+(cur?'Saved on the server':'Type a lot #, or click to pick a saved lot or Unassigned')+'" placeholder="Type or pick…" style="width:120px;padding:3px 7px;border:1.5px solid '+(need?'#c4512c':(cur==='Unassigned'?'#9aa0a6':(cur?'#1a7a3c':'var(--line)')))+';border-radius:6px;font-size:12px;font-family:var(--mono);background:'+(cur==='Unassigned'?'#f1f3f4':(cur?'#eaf6ee':'var(--panel)'))+';color:'+(cur==='Unassigned'?'var(--muted)':'var(--ink)')+'">'+(cur?'<span title="Saved on the server" style="color:'+(cur==='Unassigned'?'#6b7280':'#1a7a3c')+';font-weight:700;font-size:12px">✓</span>':'')+'<datalist id="dl-tl-'+esc(t.id)+'">'+sugg.map(function(x){ return '<option value="'+esc(x.v)+'">'+esc(x.label)+'</option>'; }).join('')+'</datalist>':'')
+    +(!e||e.unassigned||(e.source==='txn'&&e.lots.length===1)?'<input type="text" list="dl-tl-'+esc(t.id)+'" value="'+esc(cur)+'" aria-label="Lot # for this line" data-txnlot="'+esc(t.id)+'" onchange="saveTxnLot(\''+esc(t.id)+'\',this.value,this)" title="'+(cur?'Saved on the server':'Type a lot #, or click to pick a saved lot or Unassigned')+'" placeholder="Type or pick…" style="width:120px;padding:3px 7px;border:1.5px solid '+(need?'#c4512c':(cur==='Unassigned'?'#9aa0a6':(cur?'#1a7a3c':'var(--line)')))+';border-radius:6px;font-size:12px;font-family:var(--mono);background:'+(cur==='Unassigned'?'#f1f3f4':(cur?'#eaf6ee':'var(--panel)'))+';color:'+(cur==='Unassigned'?'var(--muted)':'var(--ink)')+'">'+'<button type="button" class="btn btn-sm" title="Pick a saved lot or Unassigned" aria-label="Pick a lot" onclick="event.stopPropagation();openTxnLotMenu(this,\''+esc(t.id)+'\')" style="padding:2px 8px;min-height:0;height:26px;font-size:12px">▾</button>'+(cur?'<span title="Saved on the server" style="color:'+(cur==='Unassigned'?'#6b7280':'#1a7a3c')+';font-weight:700;font-size:12px">✓</span>':'')+'<datalist id="dl-tl-'+esc(t.id)+'">'+sugg.map(function(x){ return '<option value="'+esc(x.v)+'">'+esc(x.label)+'</option>'; }).join('')+'</datalist>':'')
     +'<a href="#" onclick="openTxnLotSplit(\''+esc(t.id)+'\');return false" style="font-size:11.5px;color:var(--cold)">'+(e&&e.lots.length>1?'Edit split':'Split')+'</a>'
     +(need?'<span style="color:#c4512c;font-weight:700;font-size:11.5px">needs lot #</span>':'')
     +'</div>';
@@ -22248,6 +22248,40 @@ function openTxnLotSplit(txnId){
   draw(); document.body.appendChild(bg);
 }
 window.openTxnLotSplit=openTxnLotSplit;
+
+/* ----- Lot # pick menu (Nov 2026): the ▾ button next to a Lot # box --------
+   One click on a choice saves it. Sections: Unassigned · this product's lots
+   (with balances) · every other saved lot. A search box filters long lists. */
+function openTxnLotMenu(btn,txnId){
+  var old=document.getElementById('txnLotMenu'); if(old){ old.remove(); if(old.getAttribute('data-for')===txnId) return; }
+  var t=transactions.find(function(x){ return x.id===txnId; }); if(!t) return;
+  var opts=_lotSuggestionsTxn(t);
+  var m=document.createElement('div'); m.id='txnLotMenu'; m.setAttribute('data-for',txnId); m.setAttribute('role','menu');
+  var r=btn.getBoundingClientRect(), z=_uiZoom();
+  m.style.cssText='position:fixed;z-index:1600;left:'+((r.left)/z)+'px;top:'+((r.bottom+4)/z)+'px;width:280px;max-height:340px;display:flex;flex-direction:column;background:var(--panel);border:1px solid var(--line);border-radius:10px;box-shadow:0 12px 32px rgba(0,0,0,.18)';
+  m.onclick=function(e){ e.stopPropagation(); };
+  function section(title,list){ if(!list.length) return ''; return '<div style="padding:6px 10px 2px;font-size:10.5px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.05em">'+esc(title)+'</div>'
+    +list.map(function(o){ return '<button type="button" role="menuitem" data-v="'+esc(o.v)+'" style="display:flex;justify-content:space-between;gap:8px;width:100%;text-align:left;border:0;background:none;padding:7px 10px;cursor:pointer;font:500 13px var(--sans);color:var(--ink)"><span style="font-family:var(--mono)">'+esc(o.v)+'</span><span style="font-size:11.5px;color:var(--muted)">'+esc(o.note||'')+'</span></button>'; }).join(''); }
+  function draw(q){
+    q=String(q||'').trim().toLowerCase();
+    var f=opts.filter(function(o){ return !q || String(o.v).toLowerCase().indexOf(q)>=0; });
+    var un=f.filter(function(o){ return o.v==='Unassigned'; }).map(function(o){ return {v:o.v,note:'no lot for this line'}; });
+    var mine=f.filter(function(o){ return /This product/.test(o.label); }).map(function(o){ return {v:o.v,note:(o.label.match(/balance .*/)||[''])[0]}; });
+    var other=f.filter(function(o){ return /Other product/.test(o.label); }).map(function(o){ return {v:o.v,note:''}; });
+    m.querySelector('#tlmList').innerHTML=(section('',un)+section('This product',mine)+section('Other saved lots',other))||'<div style="padding:10px;color:var(--muted);font-size:12.5px">No saved lot matches — type it in the box instead.</div>';
+    m.querySelectorAll('button[data-v]').forEach(function(b){
+      b.onmouseenter=function(){ b.style.background='var(--bg)'; }; b.onmouseleave=function(){ b.style.background='none'; };
+      b.onclick=function(){ var v=b.getAttribute('data-v'); m.remove(); var inp=document.querySelector('input[data-txnlot="'+txnId+'"]'); if(inp) inp.value=v; saveTxnLot(txnId,v,inp); };
+    });
+  }
+  m.innerHTML='<div style="padding:8px;border-bottom:1px solid var(--line)"><input id="tlmSearch" type="text" placeholder="Search lots…" aria-label="Search lots" style="width:100%;box-sizing:border-box;padding:6px 8px;border:1px solid var(--line);border-radius:7px;font-size:12.5px;background:var(--bg);color:var(--ink)"></div><div id="tlmList" style="overflow:auto;padding:4px 0"></div>';
+  document.body.appendChild(m);
+  draw('');
+  var sb=m.querySelector('#tlmSearch'); sb.oninput=function(){ draw(sb.value); }; sb.focus();
+  setTimeout(function(){ document.addEventListener('click',function close(){ var x=document.getElementById('txnLotMenu'); if(x) x.remove(); document.removeEventListener('click',close); }); },0);
+}
+window.openTxnLotMenu=openTxnLotMenu;
+document.addEventListener('keydown',function(e){ if(e.key==='Escape'){ var x=document.getElementById('txnLotMenu'); if(x) x.remove(); } });
 </script>
 </body>
 </html>

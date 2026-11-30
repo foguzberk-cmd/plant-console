@@ -22611,8 +22611,13 @@ function _itemLotSubRowsHtml(it,ncols){
   var nameJs=esc(it.name).replace(/'/g,"\\'");
   // Three-dots menu on a lot row (mirrors the product menu) → view lot history.
   var lotDots=function(lotArg){ return '<button class="dots-btn" aria-label="Lot actions" title="Lot actions" onclick="toggleLotMenu(event,\''+esc(it.id)+'\',\''+String(lotArg).replace(/'/g,"\\'")+'\')"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:18px;height:18px;stroke:var(--muted)"><circle cx="12" cy="5" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="12" cy="19" r="1.5"/></svg></button>'; };
-  var out=b.rows.map(function(r){ return '<tr class="lot-subrow" style="background:var(--bg)" title="In '+fmtNum2(r.inQty)+' − out '+fmtNum2(r.outQty)+'"><td></td><td style="padding-left:28px;font-size:12.5px;font-weight:600">↳ Lot #'+esc(r.lot)+'</td><td></td>'+qtyCell(r.net)+rest('<div style="display:flex;justify-content:flex-end;align-items:center">'+lotDots(r.lot)+'</div>')+'</tr>'; }).join('');
-  if(Math.abs(b.unknown)>0.0005 || miss || unlot){
+  // Respect the "Hide zero quantity" toggle: an emptied lot (net 0) and a
+  // zero Unknown-lot row are just noise on the on-hand Items view.
+  var hideZero=document.getElementById('hideZero')?document.getElementById('hideZero').checked:false;
+  var shownRows=hideZero?b.rows.filter(function(r){ return Math.abs(r.net)>0.0005; }):b.rows;
+  var out=shownRows.map(function(r){ return '<tr class="lot-subrow" style="background:var(--bg)" title="In '+fmtNum2(r.inQty)+' − out '+fmtNum2(r.outQty)+'"><td></td><td style="padding-left:28px;font-size:12.5px;font-weight:600">↳ Lot #'+esc(r.lot)+'</td><td></td>'+qtyCell(r.net)+rest('<div style="display:flex;justify-content:flex-end;align-items:center">'+lotDots(r.lot)+'</div>')+'</tr>'; }).join('');
+  var showUnknown = Math.abs(b.unknown)>0.0005 || (!hideZero && (miss || unlot));
+  if(showUnknown){
     // The Unknown-lot balance is QuickBooks on-hand − the sum of the assigned
     // lot balances: product that moved without being tied to a lot. Link to
     // ALL unlotted movements (not just the recently-flagged ones) so the whole

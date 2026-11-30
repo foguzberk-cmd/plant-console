@@ -20523,7 +20523,7 @@ function viewLotHistory(itemId, lotKey){
     +'<div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:4px">'
       +'<div><div style="font-family:var(--mono);font-size:10px;letter-spacing:.16em;text-transform:uppercase;color:var(--cold)">Lot history</div>'
       +'<h2 style="margin:6px 0 2px;font-size:22px">'+title+'</h2>'
-      +'<div style="color:var(--muted);font-size:13px">'+esc(it.name)+'</div></div>'
+      +'<div style="color:var(--muted);font-size:13px"><b style="color:var(--ink)">'+esc(it.name)+'</b>'+(isUnknown?'':' only · the same lot # on another product is not shown here')+'</div></div>'
       +'<button class="btn" onclick="closeReportModal()" style="flex-shrink:0">Close</button>'
     +'</div>';
   if(!recs.length){
@@ -21620,6 +21620,24 @@ function _gyroItemByName(name){
   if(!it && n.indexOf(':')>=0){ var short=n.slice(n.lastIndexOf(':')+1).trim(); it=items.find(function(x){ return x && x.name && x.name.trim().toUpperCase()===short; }); if(!it&&/^\s*(gyro|sujuk|sucuk)\s*:/i.test(n)) return {id:'',name:short,groupName:n.split(':')[0]}; }
   return _isGyroItem(it)?it:null;
 }
+// Lot tracking covers ALL real products (Nov 2026): any inventory / non-
+// inventory product, excluding Services, Categories, and the synthetic
+// account/discount lines (ids beginning "__"). _isGyroItem is kept for the
+// GYRO/SUJUK-only label sizes and the mandatory-lot rule; _lotTrackedItem is
+// the broader "does this product get a lot?" test.
+function _lotTrackedItem(it){
+  if(!it) return false;
+  if(typeof it.id==='string' && it.id.indexOf('__')===0) return false;
+  if(it.type==='Category'||it.type==='Service') return false;
+  return true;
+}
+// Name -> any product item (general form of _gyroItemByName).
+function _lotItemByName(name){
+  var n=String(name||'').trim().toUpperCase(); if(!n) return null;
+  var it=items.find(function(x){ return x && x.name && x.name.trim().toUpperCase()===n; });
+  if(!it && n.indexOf(':')>=0){ var short=n.slice(n.lastIndexOf(':')+1).trim(); it=items.find(function(x){ return x && x.name && x.name.trim().toUpperCase()===short; }); }
+  return _lotTrackedItem(it)?it:null;
+}
 function _lotsFor(itemId){ var e=(itemLots||{})[itemId]; return (e&&Array.isArray(e.lots))?e.lots:[]; }
 function _lotsTotal(itemId){ return _lotsFor(itemId).reduce(function(t,l){ return t+Number(l.qty||0); },0); }
 function _itemQbQty(it){ var q=(it.qbQty!=null&&it.qbQty!=='')?Number(it.qbQty):Number(it.qty||0); return isNaN(q)?0:q; }
@@ -21742,9 +21760,21 @@ window.openItemLots=openItemLots;
 
 // Order rows: the Lot # box next to Count (GYRO products only).
 function _orderLotInputHtml(o,l,li){
-  var it=_gyroItemByName(l.product); if(!it) return '';
-  var lots=_lotSuggestions(it).map(function(x){ var e=_lotsFor(it.id).find(function(y){ return String(y.lot).toUpperCase()===String(x).toUpperCase(); }); return {lot:x,qty:e?e.qty:null}; }), dl='dl-lot-'+esc(o.id)+'-'+li;
-  return '<input type="text" id="lot-'+esc(o.id)+'-'+li+'" list="'+dl+'" value="'+esc(l.lot||'')+'" placeholder="Lot #" title="Lot # — required for GYRO and SUJUK products before a count can be saved" onchange="updateOrderLineLot(\''+esc(o.id)+'\','+li+',this.value)" style="width:86px;flex-shrink:0;padding:5px 6px;border:1.5px solid '+(l.lot?'var(--line)':'#d9a441')+';border-radius:6px;font-size:12px;font-family:var(--mono);background:var(--bg);color:var(--ink)">'
+  var nm=String(l.product||'').trim(); if(!nm) return ''; // nothing to lot on an empty line
+  // If this line's product matches a Service/Category item, it gets no lot box.
+  var up=nm.toUpperCase();
+  var raw=items.find(function(x){ return x&&x.name&&x.name.trim().toUpperCase()===up; });
+  if(!raw && up.indexOf(':')>=0){ var sh=up.slice(up.lastIndexOf(':')+1).trim(); raw=items.find(function(x){ return x&&x.name&&x.name.trim().toUpperCase()===sh; }); }
+  if(raw && (raw.type==='Service'||raw.type==='Category')) return '';
+  var it=_lotTrackedItem(raw)?raw:null;
+  var lots = it
+    ? _lotSuggestions(it).map(function(x){ var e=_lotsFor(it.id).find(function(y){ return String(y.lot).toUpperCase()===String(x).toUpperCase(); }); return {lot:x,qty:e?e.qty:null}; })
+    : _allSavedLots().map(function(x){ return {lot:x,qty:null}; });
+  var dl='dl-lot-'+esc(o.id)+'-'+li;
+  // Amber only when a lot is actually required (a GYRO/SUJUK line with a count);
+  // for every other product the lot is optional, so the box stays neutral.
+  var mustLot=_needsLot(l.product,l.finalCount) && !String(l.lot||'').trim();
+  return '<input type="text" id="lot-'+esc(o.id)+'-'+li+'" list="'+dl+'" value="'+esc(l.lot||'')+'" placeholder="Lot #" title="Lot # for this product" onchange="updateOrderLineLot(\''+esc(o.id)+'\','+li+',this.value)" style="width:86px;flex-shrink:0;padding:5px 6px;border:1.5px solid '+(mustLot?'#d9a441':'var(--line)')+';border-radius:6px;font-size:12px;font-family:var(--mono);background:var(--bg);color:var(--ink)">'
     +'<datalist id="'+dl+'">'+lots.map(function(x){ return '<option value="'+esc(x.lot)+'">'+esc(x.lot)+(x.qty!=null?' — '+fmtNum2(x.qty)+' assigned':'')+'</option>'; }).join('')+'</datalist>';
 }
 function _needsLot(product,count){
@@ -22255,7 +22285,7 @@ function _txnItem(t){ return items.find(function(x){ return x.id===t.itemId; });
 function _lotTrackedTxn(t){
   if(!t||!t.docId) return false;
   if(['receive','shipment','return','vendor_credit','adjustment'].indexOf(t.type)<0) return false;
-  return _isGyroItem(_txnItem(t));
+  return _lotTrackedItem(_txnItem(t));
 }
 var _lotCache={key:'',baseline:{},orderLot:{}};
 function _lotCacheFresh(){
@@ -22363,7 +22393,7 @@ function goAssignLotsInTransactions(itemName, opts){
      lot math (_effectiveTxnLots backfills a typed lot's qty from its line). */
 var _lotsMode='prod';      // 'prod' | 'lot'
 var _lotsSearch='';
-var _lotsDept='';          // '' | 'gyro' | 'sujuk'  (product view)
+var _lotsAttnOnly=true;    // product view: show only products with a gap by default
 var _lotsLotFilter='';     // '' | 'onhand' | 'empty' (lot view)
 
 function _lotDeptOf(it){ var g=String(it&&it.groupName||''); return /su[cjk]uk/i.test(g)?'sujuk':(/gyro/i.test(g)?'gyro':''); }
@@ -22376,7 +22406,7 @@ function _lotTxnCustomer(t){
 }
 // Single pass: per-item lot breakdown + a global per-lot rollup.
 function _lotsData(){
-  var gyro={}; items.forEach(function(it){ if(_isGyroItem(it)) gyro[it.id]=it; });
+  var gyro={}; items.forEach(function(it){ if(_lotTrackedItem(it)) gyro[it.id]=it; });
   var byItem={}, byLot={};
   function itemRec(id){ if(!byItem[id]){ var it=gyro[id]; byItem[id]={it:it,qb:_itemQbQty(it),lots:{},order:[],unlotted:[]}; } return byItem[id]; }
   transactions.forEach(function(t){
@@ -22404,11 +22434,11 @@ function renderLotsView(){
   if(!view) return;
   var isProd=_lotsMode==='prod';
   var chips = isProd
-    ? ['','gyro','sujuk'].map(function(d){ return '<span class="chip'+(_lotsDept===d?' on':'')+'" onclick="_setLotsDept(\''+d+'\')">'+(d===''?'All':(d==='gyro'?'Gyro':'Sujuk'))+'</span>'; }).join('')
+    ? '<span class="chip'+(_lotsAttnOnly?' on':'')+'" onclick="_setLotsAttn(true)">Needs attention</span><span class="chip'+(!_lotsAttnOnly?' on':'')+'" onclick="_setLotsAttn(false)">All products</span>'
     : ['','onhand','empty'].map(function(f){ return '<span class="chip'+(_lotsLotFilter===f?' on':'')+'" onclick="_setLotsLotFilter(\''+f+'\')">'+(f===''?'All lots':(f==='onhand'?'On hand &gt; 0':'Emptied'))+'</span>'; }).join('');
   view.innerHTML=''
     +'<div class="eyebrow">Traceability</div><h2>Lots</h2>'
-    +'<p class="lede">Every GYRO &amp; SUJUK lot — created when product is <b>received</b>, drawn down as orders are <b>picked</b>. View it by product (do the lots add up to QuickBooks on-hand?) or by lot number (where did this lot go?).</p>'
+    +'<p class="lede">Every product lot — created when product is <b>received</b>, drawn down as orders are <b>picked</b> (the picker enters the lot on the picking sheet). View it by product (do the lots add up to QuickBooks on-hand?) or by lot number (where did this lot go?).</p>'
     +'<div style="display:inline-flex;background:var(--line);border-radius:11px;padding:4px;margin-bottom:16px">'
       +'<button class="btn btn-sm" onclick="_setLotsMode(\'prod\')" style="border:0;border-radius:8px;font-weight:600;'+(isProd?'background:var(--panel);color:var(--ink)':'background:transparent;color:var(--muted)')+'">By product</button>'
       +'<button class="btn btn-sm" onclick="_setLotsMode(\'lot\')" style="border:0;border-radius:8px;font-weight:600;'+(!isProd?'background:var(--panel);color:var(--ink)':'background:transparent;color:var(--muted)')+'">By lot #</button>'
@@ -22422,8 +22452,8 @@ function renderLotsView(){
   _renderLotsBody();
 }
 function _setLotsMode(m){ _lotsMode=m; renderLotsView(); }
-function _setLotsDept(d){ _lotsDept=d; _renderLotsBody(); _syncLotChips(); }
-function _setLotsLotFilter(f){ _lotsLotFilter=f; _renderLotsBody(); _syncLotChips(); }
+function _setLotsAttn(v){ _lotsAttnOnly=v; renderLotsView(); }
+function _setLotsLotFilter(f){ _lotsLotFilter=f; renderLotsView(); }
 function _syncLotChips(){ document.querySelectorAll('#view .chip').forEach(function(c){ c.classList.remove('on'); }); }
 function _lotsOnSearch(v){ _lotsSearch=v; _renderLotsBody(); }
 function _renderLotsBody(){
@@ -22437,7 +22467,6 @@ function _lotsProdHtml(data,q,canEdit){
   var cards=[];
   Object.keys(data.byItem).forEach(function(id){
     var rec=data.byItem[id], it=rec.it; if(!it) return;
-    if(_lotsDept && _lotDeptOf(it)!==_lotsDept) return;
     var rows=rec.order.map(function(K){ var r=rec.lots[K]; return {lot:r.lot,inQ:r.inQ,outQ:r.outQ,net:Math.round((r.inQ-r.outQ)*1000)/1000}; });
     var lotsTotal=rows.reduce(function(a,r){return a+r.net;},0);
     var unknown=Math.round((rec.qb-lotsTotal)*1000)/1000;
@@ -22445,6 +22474,7 @@ function _lotsProdHtml(data,q,canEdit){
     var lotHit=rows.some(function(r){return String(r.lot).toLowerCase().indexOf(q)>=0;});
     if(q && !nameHit && !lotHit) return;
     var reconciled=_lotsStatus(unknown, rec.unlotted.length>0);
+    if(_lotsAttnOnly && reconciled && !q) return; // attention view hides reconciled products (search overrides)
     var nmJs=_jsStrEsc(it.name);
     var lotRows=rows.map(function(r){
       return '<tr><td class="l" style="font-family:var(--mono);font-weight:700">'+esc(r.lot)+'</td>'
@@ -22480,7 +22510,7 @@ function _lotsProdHtml(data,q,canEdit){
     cards.push({reconciled:reconciled,name:it.name,html:''
       +'<div class="card" style="background:var(--panel);border:1px solid var(--line);border-radius:14px;margin-bottom:16px;overflow:hidden">'
       +'<div style="display:flex;justify-content:space-between;align-items:center;gap:16px;padding:15px 18px;border-bottom:1px solid var(--line)">'
-        +'<div><div style="font-family:var(--mono);font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--cold)">'+esc((_lotDeptOf(it)||'').toUpperCase())+'</div><div style="font-size:16px;font-weight:700">'+esc(it.name)+'</div></div>'
+        +'<div><div style="font-family:var(--mono);font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--cold)">'+esc(String(it.groupName||'').split(':').pop().trim().toUpperCase())+'</div><div style="font-size:16px;font-weight:700">'+esc(it.name)+'</div></div>'
         +'<div style="display:flex;align-items:center;gap:20px">'+statusPill+'<div style="text-align:right"><div style="font-family:var(--mono);font-size:9px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted)">QuickBooks on hand</div><div style="font-family:var(--mono);font-size:21px;font-weight:800">'+fmtNum2(rec.qb)+'</div></div></div>'
       +'</div>'
       +(rows.length?'<table class="txn-table" style="width:100%"><thead><tr><th class="l">Lot #</th><th style="text-align:right">Received</th><th style="text-align:right">Shipped</th><th style="text-align:right">On hand</th><th></th></tr></thead><tbody>'+lotRows+'</tbody></table>':'<div style="padding:14px 18px;color:var(--muted);font-size:13px">No lots assigned yet.</div>')
@@ -22488,8 +22518,9 @@ function _lotsProdHtml(data,q,canEdit){
       +'</div>'});
   });
   cards.sort(function(a,b){ if(a.reconciled!==b.reconciled) return a.reconciled?1:-1; return a.name.localeCompare(b.name); });
-  if(!cards.length) return '<div class="txn-empty" style="margin-top:20px"><p>No lot-tracked products match.</p></div>';
-  return cards.map(function(c){return c.html;}).join('');
+  if(!cards.length) return '<div class="txn-empty" style="margin-top:20px"><p>'+(_lotsAttnOnly?'Every product is reconciled — nothing needs a lot right now. Switch to <b>All products</b> to browse them.':'No products match.')+'</p></div>';
+  var CAP=80, capped=cards.length>CAP, shown=cards.slice(0,CAP);
+  return shown.map(function(c){return c.html;}).join('')+(capped?'<div style="padding:12px;text-align:center;font-family:var(--mono);font-size:11px;color:var(--muted)">Showing first '+CAP+' of '+cards.length+' products — search to narrow.</div>':'');
 }
 function _lotsLotHtml(data,q){
   var keys=Object.keys(data.byLot);
@@ -22540,7 +22571,7 @@ async function _saveLotCell(inp,txnId){
     notify('Could not save the lot: '+e.message,{kind:'error'});
   }
 }
-window.renderLotsView=renderLotsView; window._setLotsMode=_setLotsMode; window._setLotsDept=_setLotsDept; window._setLotsLotFilter=_setLotsLotFilter; window._lotsOnSearch=_lotsOnSearch; window._saveLotCell=_saveLotCell;
+window.renderLotsView=renderLotsView; window._setLotsMode=_setLotsMode; window._setLotsAttn=_setLotsAttn; window._setLotsLotFilter=_setLotsLotFilter; window._lotsOnSearch=_lotsOnSearch; window._saveLotCell=_saveLotCell;
 function _itemLotSubRowsHtml(it,ncols){
   if(!_isGyroItem(it)) return '';
   var b=_lotNetBreakdown(it), miss=_itemMissingLotCount(it), unlot=_itemUnlottedCount(it);
@@ -22570,7 +22601,7 @@ function renderLotMissingPanel(){
   var el=document.getElementById('lotMissingPanel'); if(!el) return;
   if(!hasPerm('editTxns')&&!hasPerm('viewTxns')){ el.innerHTML=''; return; }
   var n=transactions.filter(_txnNeedsLot).length;
-  el.innerHTML=n?'<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:13px;padding:8px 12px;border:1px solid #e0c56b;border-left:4px solid #c4512c;border-radius:10px;background:var(--panel)">⚠ <b>'+n+' GYRO / SUJUK transaction line'+(n!==1?'s':'')+'</b> need a lot #. <button class="btn btn-sm btn-primary" onclick="goAssignLotsInTransactions(\'\')">Assign in Transactions ›</button></div>':'';
+  el.innerHTML=n?'<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:13px;padding:8px 12px;border:1px solid #e0c56b;border-left:4px solid #c4512c;border-radius:10px;background:var(--panel)">⚠ <b>'+n+' transaction line'+(n!==1?'s':'')+'</b> need a lot #. <button class="btn btn-sm btn-primary" onclick="goAssignLotsInTransactions(\'\')">Assign in Transactions ›</button></div>':'';
 }
 // Transactions: the lot cell on a product line
 function _txnLotCellHtml(t){

@@ -4993,7 +4993,9 @@ function _orderDatalists(){
   // what's needed for "show me what came in most recently first, and let
   // me see at a glance how old each one is" — so the product field now
   // has its own custom-built, JS-driven suggestion dropdown instead.
-  return '<datalist id="ordersCustomerList">'+customerNames.map(function(n){return '<option value="'+esc(n)+'">';}).join('')+'</datalist>';
+  var lotOpts=(typeof _allSavedLots==='function'?_allSavedLots():[]).map(function(l){return '<option value="'+esc(l)+'">';}).join('');
+  return '<datalist id="ordersCustomerList">'+customerNames.map(function(n){return '<option value="'+esc(n)+'">';}).join('')+'</datalist>'
+    +'<datalist id="ordLotList">'+lotOpts+'</datalist>';
 }
 // ===== Product suggestions for order lines — sorted by last-purchased
 // date (most recent first), with a color cue for how long ago that was.
@@ -5255,7 +5257,7 @@ function _driverSelectHtml(selected){
 function _orderLineRowHtml(line,isFirst,o){
   line=line||{}; o=o||{};
   var today=new Date().toISOString().slice(0,10);
-  return '<div class="ord-line" style="display:grid;grid-template-columns:110px 1fr 90px 1fr 1.2fr 70px 78px 24px;gap:6px;margin-bottom:6px;align-items:center">'
+  return '<div class="ord-line" style="display:grid;grid-template-columns:110px 1fr 90px 1fr 1.2fr 70px 78px 90px 24px;gap:6px;margin-bottom:6px;align-items:center">'
     +(isFirst
         ? '<input type="date" class="ord-f-date" value="'+esc(o.date||today)+'" style="padding:7px 6px;border:1.5px solid var(--line);border-radius:7px;font-size:12px;background:var(--bg);color:var(--ink)"/>'
           +'<input type="text" class="ord-f-customer" list="ordersCustomerList" value="'+esc(o.customer||'')+'" placeholder="Customer" style="padding:7px 8px;border:1.5px solid var(--line);border-radius:7px;font-size:12.5px;background:var(--bg);color:var(--ink)"/>'
@@ -5265,6 +5267,7 @@ function _orderLineRowHtml(line,isFirst,o){
     +'<input type="text" class="ord-line-description" value="'+esc(line.description||'')+'" placeholder="Description" style="padding:7px 8px;border:1.5px solid var(--line);border-radius:7px;font-size:12.5px;background:var(--bg);color:var(--ink)"/>'
     +'<input type="text" class="ord-line-quantity" value="'+esc(line.quantity||'')+'" placeholder="Qty" onkeydown="if(event.key===\'Enter\'){event.preventDefault();_orderLineEnterAddsRow(this);}" style="padding:7px 6px;border:1.5px solid var(--line);border-radius:7px;font-size:12.5px;background:var(--bg);color:var(--ink)"/>'
     +'<input type="text" class="ord-line-finalcount" value="'+esc(line.finalCount||'')+'" placeholder="Count" title="Final physical count for this product" style="padding:7px 6px;border:1.5px solid var(--line);border-radius:7px;font-size:12px;font-family:var(--mono);background:var(--bg);color:var(--ink)"/>'
+    +'<input type="text" class="ord-line-lot" list="ordLotList" value="'+esc(line.lot||'')+'" placeholder="Lot #" title="Lot # this product shipped from (optional)" style="padding:7px 6px;border:1.5px solid var(--line);border-radius:7px;font-size:12px;font-family:var(--mono);background:var(--bg);color:var(--ink)"/>'
     +'<button type="button" title="Remove this product" onclick="_removeOrderLine(this)" style="border:0;background:transparent;cursor:pointer;color:#b8460b;font-size:15px">✕</button>'
   +'</div>';
 }
@@ -5331,7 +5334,8 @@ function _readOrderLineOnly(row){
     product:(row.querySelector('.ord-line-product')||{}).value||'',
     description:(row.querySelector('.ord-line-description')||{}).value||'',
     quantity:(row.querySelector('.ord-line-quantity')||{}).value||'',
-    finalCount:(row.querySelector('.ord-line-finalcount')||{}).value||''
+    finalCount:(row.querySelector('.ord-line-finalcount')||{}).value||'',
+    lot:((row.querySelector('.ord-line-lot')||{}).value||'').trim()
   };
 }
 async function _promptAddDriver(selectEl){
@@ -5508,14 +5512,15 @@ function _orderFormFields(o){
   var lines=_orderLinesOf(o);
   if(!lines.length) lines=[{}];
   return _orderDatalists()
-    +'<div style="display:grid;grid-template-columns:110px 1fr 90px 1fr 1.2fr 70px 78px 24px;gap:6px;margin-bottom:2px">'
+    +'<div style="display:grid;grid-template-columns:110px 1fr 90px 1fr 1.2fr 70px 78px 90px 24px;gap:6px;margin-bottom:2px">'
       +'<label style="font-size:10px;color:var(--muted)">Date</label>'
       +'<label style="font-size:10px;color:var(--muted)">Customer</label>'
       +'<label style="font-size:10px;color:var(--muted)">Driver</label>'
       +'<label style="font-size:10px;color:var(--muted)">Product</label>'
       +'<label style="font-size:10px;color:var(--muted)">Description</label>'
       +'<label style="font-size:10px;color:var(--muted)">Qty</label>'
-      +'<label style="font-size:10px;color:var(--muted)">Count</label><span></span>'
+      +'<label style="font-size:10px;color:var(--muted)">Count</label>'
+      +'<label style="font-size:10px;color:var(--muted)">Lot #</label><span></span>'
     +'</div>'
     +'<div class="ord-lines-container">'+lines.map(function(l,li){ return _orderLineRowHtml(l,li===0,o); }).join('')+'</div>'
     +'<button type="button" class="btn btn-sm" onclick="addOrderLineRow(this)" style="margin-top:2px">+ Add product</button>';
@@ -5541,9 +5546,10 @@ function _readOrderFormFields(container){
       product:(row.querySelector('.ord-line-product')||{}).value||'',
       description:(row.querySelector('.ord-line-description')||{}).value||'',
       quantity:(row.querySelector('.ord-line-quantity')||{}).value||'',
-      finalCount:(row.querySelector('.ord-line-finalcount')||{}).value||''
+      finalCount:(row.querySelector('.ord-line-finalcount')||{}).value||'',
+      lot:((row.querySelector('.ord-line-lot')||{}).value||'').trim()
     };
-  }).filter(function(l){ return l.product.trim()||l.description.trim()||l.quantity.trim()||l.finalCount.trim(); });
+  }).filter(function(l){ return l.product.trim()||l.description.trim()||l.quantity.trim()||l.finalCount.trim()||l.lot.trim(); });
   return {
     date:(container.querySelector('.ord-f-date')||{}).value||'',
     customer:(container.querySelector('.ord-f-customer')||{}).value||'',

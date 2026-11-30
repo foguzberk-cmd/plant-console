@@ -1842,7 +1842,7 @@ async function _pullSmallFromServerImpl(){
           mergedPulledOrders.push(_recentlyAddedOrders[rid]);
         }
       });
-      orders=mergedPulledOrders;
+      orders=mergedPulledOrders; try{ _lotCache.key=''; }catch(e){}
     }
     if(Array.isArray(data.drivers)&&data.drivers.length){
       drivers=data.drivers.filter(function(d){ return !_deletedDrivers[d]; });
@@ -1996,7 +1996,7 @@ async function _pullFromServerImpl(opts){
           mergedPulledOrders.push(_recentlyAddedOrders[rid]);
         }
       });
-      orders=mergedPulledOrders;
+      orders=mergedPulledOrders; try{ _lotCache.key=''; }catch(e){}
     }
     if(Array.isArray(data.drivers)&&data.drivers.length){
       drivers=data.drivers.filter(function(d){ return !_deletedDrivers[d]; });
@@ -2260,7 +2260,7 @@ async function _pushToServerImpl(){
         var mergedScaleLogs=unionById(scaleLogs, smallData.scaleLogs).filter(function(l){ return !_deletedScaleLogIds[l.id]; });
         scaleLogs=mergedScaleLogs; safeSetLocalJSON('pc_scalelogs',(scaleLogs));
         var mergedOrders=unionById(orders, smallData.orders).filter(function(o){ return !_deletedOrderIds[o.id]; });
-        orders=mergedOrders; safeSetLocalJSON('pc_orders',(orders));
+        orders=mergedOrders; safeSetLocalJSON('pc_orders',(orders)); try{ _lotCache.key=''; }catch(e){}
         if(Array.isArray(smallData.drivers)){
           var driverSet={}; drivers.concat(smallData.drivers).forEach(function(d){ if(d && !_deletedDrivers[d]) driverSet[d]=true; });
           drivers=Object.keys(driverSet).sort(); safeSetLocalJSON('pc_drivers',(drivers));
@@ -5633,6 +5633,10 @@ async function saveOrder(orderFields){
   _recentlyAddedOrders[finalId]=orders.find(function(o){return o.id===finalId;})||optimistic;
   var fallbackGuardTimeout=setTimeout(function(){ delete _recentlyAddedOrders[finalId]; },20000);
   safeSetLocalJSON('pc_orders',(orders));
+  // A lot/count change on an order line feeds the lot breakdown via orderLot
+  // matching, but the lot cache keys only off record COUNTS — editing an
+  // existing order never changed those, so the balances stayed stale. Bust it.
+  try{ _lotCache.key=''; }catch(e){}
   // BUG FIX: _recentlyAddedOrders only re-adds an order that's MISSING from
   // a pull's response — it does nothing to protect an order that's already
   // ON the server (this one) from being wholesale-overwritten by a pull

@@ -722,7 +722,7 @@
 
     <div class="main">
       <header class="topbar">
-        <div class="where"><span class="m-mark" onclick="openMobileSheet('more')">PC</span><b id="crumb">Items</b></div>
+        <div class="where"><button id="backBtn" onclick="goBackNav()" title="Go back to where you were" style="display:none;align-items:center;gap:6px;margin-right:10px;border:1.5px solid var(--line);background:var(--panel);border-radius:8px;padding:5px 11px;cursor:pointer;font-size:12.5px;color:var(--ink);font-family:var(--sans)"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M12 19l-7-7 7-7"/></svg><span class="back-label">Back</span></button><span class="m-mark" onclick="openMobileSheet('more')">PC</span><b id="crumb">Items</b></div>
         <div class="status-cluster">
           <div id="dispWrap" style="position:relative">
             <button id="dispBtn" type="button" onclick="toggleDisplayMenu(event)" title="Display size — fit Plant Console to this screen" aria-label="Display size" aria-haspopup="true">
@@ -4039,6 +4039,7 @@ function select(id){
   syncRoute(true);
 }
 function _selectImpl(id){
+  if(!_inBackNav) _hideBack(); // any manual navigation retires a pending Back target
   var vp=SECTION_VIEW_PERM[id];
   if(vp && !hasViewPerm(vp)){
     id='dashboard';
@@ -20306,6 +20307,7 @@ function viewItemHistory(itemId){
   closeAllTxnMenus();
   var it=items.find(function(x){return x.id===itemId;});
   if(!it) return;
+  _reportReopen=function(){ viewItemHistory(itemId); }; _reportBackLabel='history';
   var hist=transactions.filter(function(t){return t.itemId===itemId;});
   // Sort by business date first, then by creation time (QuickBooks CreateTime,
   // full precision) so same-day documents appear in the order they were entered.
@@ -20459,13 +20461,38 @@ function viewItemHistory(itemId){
   document.getElementById('reportModal').classList.remove('hidden');
 }
 
+// ---- One-level "Back" navigation ------------------------------------------
+// Several links deep-jump the user to another tab (e.g. clicking a transaction
+// inside a lot/item history opens its bill on the Transactions tab). That left
+// no way back. _setBack records where they came from (and, if a history modal
+// was open, how to reopen it); the Back button in the top bar returns there.
+var _backTarget=null, _reportReopen=null, _reportBackLabel='', _inBackNav=false;
+function _setBack(section, reopen, label){
+  _backTarget={section:section, reopen:reopen};
+  var b=document.getElementById('backBtn');
+  if(b){ var l=b.querySelector('.back-label'); if(l) l.textContent=label||'Back'; b.style.display='inline-flex'; }
+}
+function _hideBack(){ _backTarget=null; var b=document.getElementById('backBtn'); if(b) b.style.display='none'; }
+function goBackNav(){
+  if(!_backTarget){ _hideBack(); return; }
+  var t=_backTarget;
+  try{ closeTxnModal(); }catch(e){}
+  try{ closeReportModal(); }catch(e){}
+  _inBackNav=true;
+  try{ if(t.section && t.section!==currentSectionId) select(t.section); }finally{ _inBackNav=false; }
+  _hideBack();
+  if(typeof t.reopen==='function') setTimeout(function(){ try{ t.reopen(); }catch(e){} },160);
+}
+window.goBackNav=goBackNav;
 function openBillFromReport(id,isDoc){
+  var origin=currentSectionId, reopen=_reportReopen, label=_reportBackLabel||'history';
   closeReportModal();
   setTimeout(function(){
     select('transactions');
     setTimeout(function(){
       if(isDoc) openEditOpeningDoc(id);
       else openEditTxnModal(id);
+      _setBack(origin, reopen, 'Back to '+label);
     },120);
   },100);
 }
@@ -20482,6 +20509,7 @@ function viewLotHistory(itemId, lotKey){
   var it=items.find(function(x){return x.id===itemId;});
   if(!it) return;
   var isUnknown=(String(lotKey)==='__unknown__');
+  _reportReopen=function(){ viewLotHistory(itemId, lotKey); }; _reportBackLabel=isUnknown?'unlotted movements':'lot history';
   var lotUpper=isUnknown?null:String(lotKey).trim().toUpperCase();
   var recs=[];
   transactions.forEach(function(t){
@@ -22371,6 +22399,7 @@ function _lotNetBreakdown(it){
 function _itemMissingLotCount(it){ return transactions.filter(function(t){ return t.itemId===it.id && _txnNeedsLot(t); }).length; }
 function goAssignLotsInTransactions(itemName, opts){
   opts=opts||{};
+  var _origin=currentSectionId;
   _txnMissingOnly=true;
   _txnUnlottedAll=!!opts.all; // {all:true} = also reach pre-count unlotted shipments
   select('transactions');
@@ -22381,6 +22410,7 @@ function goAssignLotsInTransactions(itemName, opts){
     // Land ready to assign: open the first matching transaction into its
     // lot-assignment view (full document + focus the first empty lot box).
     try{ var w=document.getElementById('txnTableWrap'); var first=w&&(w.querySelector('tr[data-doc]')||w.querySelector('tr[data-txn]')); if(first){ openTxnForLots(first.getAttribute('data-doc')||first.getAttribute('data-txn')); } }catch(e){}
+    if(_origin && _origin!=='transactions'){ var ss=(SECTIONS.find(function(x){return x.id===_origin;})||{}).title||'back'; _setBack(_origin, null, 'Back to '+ss); }
   },50);
 }
 /* ======================= LOTS TAB (Nov 2026) =========================

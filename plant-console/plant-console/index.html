@@ -1869,7 +1869,7 @@ async function _pullSmallFromServerImpl(){
       });
     }
     if(data.itemLots && typeof data.itemLots==='object' && !Array.isArray(data.itemLots)) itemLots=data.itemLots;
-    if(data.txnLots && typeof data.txnLots==='object' && !Array.isArray(data.txnLots)) txnLots=data.txnLots;
+    if(data.txnLots && typeof data.txnLots==='object' && !Array.isArray(data.txnLots)){ txnLots=data.txnLots; _bumpTxnLots(); }
     if(data.ignoredDeliveryInvoices && typeof data.ignoredDeliveryInvoices==='object') ignoredDeliveryInvoices=data.ignoredDeliveryInvoices;
     if(data.itemFilterPrefs && typeof data.itemFilterPrefs==='object' && !Array.isArray(data.itemFilterPrefs) && Object.keys(data.itemFilterPrefs).length){
       itemFilterPrefs=data.itemFilterPrefs;
@@ -2032,7 +2032,7 @@ async function _pullFromServerImpl(opts){
       });
     }
     if(data.itemLots && typeof data.itemLots==='object' && !Array.isArray(data.itemLots)) itemLots=data.itemLots;
-    if(data.txnLots && typeof data.txnLots==='object' && !Array.isArray(data.txnLots)) txnLots=data.txnLots;
+    if(data.txnLots && typeof data.txnLots==='object' && !Array.isArray(data.txnLots)){ txnLots=data.txnLots; _bumpTxnLots(); }
     if(data.ignoredDeliveryInvoices && typeof data.ignoredDeliveryInvoices==='object') ignoredDeliveryInvoices=data.ignoredDeliveryInvoices;
     if(data.itemFilterPrefs && typeof data.itemFilterPrefs==='object' && !Array.isArray(data.itemFilterPrefs) && Object.keys(data.itemFilterPrefs).length){
       itemFilterPrefs=data.itemFilterPrefs;
@@ -2276,7 +2276,7 @@ async function _pushToServerImpl(){
           if(JSON.stringify(newCustomerAllowed)!==JSON.stringify(customerAllowed)){ customerAllowed=newCustomerAllowed; safeSetLocalJSON('pc_customerallowed',(customerAllowed)); }
         }
         if(smallData.itemLots && typeof smallData.itemLots==='object' && !Array.isArray(smallData.itemLots)) itemLots=smallData.itemLots;
-        if(smallData.txnLots && typeof smallData.txnLots==='object' && !Array.isArray(smallData.txnLots)) txnLots=smallData.txnLots;
+        if(smallData.txnLots && typeof smallData.txnLots==='object' && !Array.isArray(smallData.txnLots)){ txnLots=smallData.txnLots; _bumpTxnLots(); }
         if(smallData.ignoredDeliveryInvoices && typeof smallData.ignoredDeliveryInvoices==='object') ignoredDeliveryInvoices=smallData.ignoredDeliveryInvoices;
         if(smallData.itemFilterPrefs && typeof smallData.itemFilterPrefs==='object' && !Array.isArray(smallData.itemFilterPrefs)){
           var newItemFilterPrefs=Object.assign({}, smallData.itemFilterPrefs, itemFilterPrefs);
@@ -22357,6 +22357,12 @@ window.lmBulkAssign=lmBulkAssign;
      shipments/vendor credits/decreases subtract. Unknown lot # = QuickBooks
      quantity − all lots. */
 var txnLots={};
+// Bumped whenever txnLots changes. Used in the lot-cache keys instead of
+// Object.keys(txnLots).length, which allocated a full key array on EVERY call —
+// and those keys are computed 100k+ times during a lot count, which froze the
+// page once lot data got large. _bumpTxnLots() must be called after any mutation.
+var _txnLotsVer=0;
+function _bumpTxnLots(){ _txnLotsVer++; }
 var LOT_TRACKING_START='2026-11-01';
 var _txnMissingOnly=false;
 function _txnSigned(t){
@@ -22382,7 +22388,7 @@ function _lotTrackedTxn(t){
 }
 var _lotCache={key:'',baseline:{},orderLot:{}};
 function _lotCacheFresh(){
-  var key=transactions.length+'|'+(orders||[]).length+'|'+Object.keys(txnLots||{}).length;
+  var key=transactions.length+'|'+(orders||[]).length+'|'+_txnLotsVer;
   if(_lotCache.key===key) return _lotCache;
   var baseline={};
   transactions.forEach(function(t){ if(t.type==='adjustment'&&t.itemId&&t.date){ if(!baseline[t.itemId]||t.date>baseline[t.itemId]) baseline[t.itemId]=t.date; } });
@@ -22422,10 +22428,11 @@ function _effectiveTxnLots(t){
   var e=txnLots[t.id];
   if(e&&e.unassigned) return {lots:[],source:'txn',unassigned:true};
   if(e&&Array.isArray(e.lots)&&e.lots.length) return {lots:_lotQtyFill(e.lots,t),source:'txn'};
-  var f=(_lotCacheFresh().byFp||{})[(t.docId||'')+'|'+(t.itemId||'')+'|'+Number(t.qty)];
+  var lc=_lotCacheFresh(); // one call, not three
+  var f=(lc.byFp||{})[(t.docId||'')+'|'+(t.itemId||'')+'|'+Number(t.qty)];
   if(f&&f.unassigned) return {lots:[],source:'txn',unassigned:true};
   if(f&&Array.isArray(f.lots)&&f.lots.length) return {lots:_lotQtyFill(f.lots,t),source:'txn'};
-  var ol=_lotCacheFresh().orderLot[t.id]; if(ol) return {lots:[{lot:ol,qty:Math.abs(Number(t.qty)||0)}],source:'order'};
+  var ol=lc.orderLot[t.id]; if(ol) return {lots:[{lot:ol,qty:Math.abs(Number(t.qty)||0)}],source:'order'};
   return null;
 }
 function _txnNeedsLot(t){
@@ -22706,7 +22713,7 @@ function _needLotCount(){
   // order doesn't change which transactions need a lot (an un-shipped order is
   // not a transaction), so order ops keep the cached value and stay fluent; the
   // count refreshes on the next sync (transaction count changes) or lot save.
-  var key=transactions.length+'|'+Object.keys(txnLots||{}).length;
+  var key=transactions.length+'|'+_txnLotsVer;
   if(_needLotCountCache.key===key) return _needLotCountCache.n;
   var n=transactions.filter(_txnNeedsLot).length;
   _needLotCountCache={key:key,n:n};
@@ -22743,7 +22750,7 @@ function _txnLotCellHtml(t){
 // Drop-down for the Lot # box: Unassigned, this product's lots, then every other saved lot.
 var _allLotsCache={key:'',list:[]};
 function _allSavedLots(){
-  var key=Object.keys(txnLots||{}).length+'|'+(orders||[]).length+'|'+Object.keys(itemLots||{}).length;
+  var key=_txnLotsVer+'|'+(orders||[]).length+'|'+Object.keys(itemLots||{}).length;
   if(_allLotsCache.key===key) return _allLotsCache.list;
   var seen={}, out=[]; var add=function(l){ l=String(l||'').trim(); var k=l.toUpperCase(); if(!l||k==='UNASSIGNED'||seen[k]) return; seen[k]=1; out.push(l); };
   Object.keys(txnLots||{}).forEach(function(id){ var e=txnLots[id]; (e&&e.lots||[]).forEach(function(x){ add(x.lot); }); });
@@ -22765,6 +22772,7 @@ async function _postTxnLots(txnId,lots){
   var r=await fetch('/api/txn-lots',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({txnId:txnId,lots:lots})});
   var j=await r.json(); if(!r.ok||!j.success) throw new Error(j.error||('HTTP '+r.status));
   if(j.entry) txnLots[txnId]=j.entry; else delete txnLots[txnId];
+  _bumpTxnLots();
   _lotCache.key='';
 }
 async function saveTxnLot(txnId,value,inp){

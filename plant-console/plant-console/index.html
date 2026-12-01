@@ -5278,7 +5278,7 @@ function _orderLineRowHtml(line,isFirst,o){
     +'<input type="text" class="ord-line-description" value="'+esc(line.description||'')+'" placeholder="Description" style="padding:7px 8px;border:1.5px solid var(--line);border-radius:7px;font-size:12.5px;background:var(--bg);color:var(--ink)"/>'
     +'<input type="text" class="ord-line-quantity" value="'+esc(line.quantity||'')+'" placeholder="Qty" onkeydown="if(event.key===\'Enter\'){event.preventDefault();_orderLineEnterAddsRow(this);}" style="padding:7px 6px;border:1.5px solid var(--line);border-radius:7px;font-size:12.5px;background:var(--bg);color:var(--ink)"/>'
     +'<input type="text" class="ord-line-finalcount" value="'+esc(line.finalCount||'')+'" placeholder="Count" title="Final physical count for this product" style="padding:7px 6px;border:1.5px solid var(--line);border-radius:7px;font-size:12px;font-family:var(--mono);background:var(--bg);color:var(--ink)"/>'
-    +'<input type="text" class="ord-line-lot" list="ordLotList" value="'+esc(line.lot||'')+'" placeholder="Lot #" title="Lot # this product shipped from (optional)" style="padding:7px 6px;border:1.5px solid var(--line);border-radius:7px;font-size:12px;font-family:var(--mono);background:var(--bg);color:var(--ink)"/>'
+    +'<input type="text" class="ord-line-lot" list="ordLotList" value="'+esc(line.lot||'')+'" placeholder="Lot #" title="Lot # this product shipped from — only in-stock lots or Unknown" onfocus="_fillOrderLotList(this)" onchange="_validateOrderLot(this)" style="padding:7px 6px;border:1.5px solid var(--line);border-radius:7px;font-size:12px;font-family:var(--mono);background:var(--bg);color:var(--ink)"/>'
     +'<button type="button" title="Remove this product" onclick="_removeOrderLine(this)" style="border:0;background:transparent;cursor:pointer;color:#b8460b;font-size:15px">✕</button>'
   +'</div>';
 }
@@ -21877,7 +21877,7 @@ function _orderLotInputHtml(o,l,li){
   // Amber only when a lot is actually required (a GYRO/SUJUK line with a count);
   // for every other product the lot is optional, so the box stays neutral.
   var mustLot=_needsLot(l.product,l.finalCount) && !String(l.lot||'').trim();
-  return '<input type="text" id="lot-'+esc(o.id)+'-'+li+'" list="ordLotList" value="'+esc(l.lot||'')+'" placeholder="Lot #" title="Lot # for this product" onchange="updateOrderLineLot(\''+esc(o.id)+'\','+li+',this.value)" style="width:86px;flex-shrink:0;padding:5px 6px;border:1.5px solid '+(mustLot?'#d9a441':'var(--line)')+';border-radius:6px;font-size:12px;font-family:var(--mono);background:var(--bg);color:var(--ink)">';
+  return '<input type="text" id="lot-'+esc(o.id)+'-'+li+'" list="ordLotList" value="'+esc(l.lot||'')+'" placeholder="Lot #" title="Lot # for this product — only in-stock lots or Unknown" onfocus="_fillOrderLotList(this,\''+_jsStrEsc(l.product||'')+'\')" onchange="updateOrderLineLot(\''+esc(o.id)+'\','+li+',this.value)" style="width:86px;flex-shrink:0;padding:5px 6px;border:1.5px solid '+(mustLot?'#d9a441':'var(--line)')+';border-radius:6px;font-size:12px;font-family:var(--mono);background:var(--bg);color:var(--ink)">';
 }
 function _needsLot(product,count){
   if(!_gyroItemByName(product)) return false;
@@ -21889,6 +21889,7 @@ async function updateOrderLineLot(id,lineIdx,value){
   var lines=_orderLinesOf(o).map(function(l){ return Object.assign({},l); });
   if(!lines[lineIdx]) return;
   var v=String(value||'').trim();
+  if(v && !_validateOrderLotValue(v,lines[lineIdx].product)){ notify('"'+v+'" isn\'t an in-stock lot for '+(lines[lineIdx].product||'this product')+'. Pick an available lot # or "Unknown".',{kind:'error'}); var inpv=document.getElementById('lot-'+id+'-'+lineIdx); if(inpv) inpv.value=lines[lineIdx].lot||''; return; }
   if(!v && _needsLot(lines[lineIdx].product,lines[lineIdx].finalCount)){ notify('A lot # is required while this product has a count. Clear the count first to remove the lot.',{kind:'error'}); var inp=document.getElementById('lot-'+id+'-'+lineIdx); if(inp) inp.value=lines[lineIdx].lot||''; return; }
   lines[lineIdx].lot=v;
   var saved=await saveOrder({ id:o.id, date:o.date, customer:o.customer, driver:o.driver, lines:lines, allowCountClear:true });
@@ -22825,6 +22826,57 @@ function _lotSuggestionsTxn(t){
   _allSavedLots().forEach(function(l){ if(!mine[String(l).toUpperCase()]) list.push({v:l,label:'Other product'}); });
   return list;
 }
+// ===== Order-form Lot # box: restrict to THIS product's in-stock lots + Unknown =====
+// The order line Lot # field shares the #ordLotList datalist. On focus we
+// repopulate that list with only the lots that currently have stock for the
+// focused line's product (plus "Unknown"), and on change we reject anything
+// else — so another product's lot, an empty/zero lot, or a typo like "fresh"
+// can't be entered here.
+function _orderLotInfo(productName){
+  var it=(typeof _itemByNameFast==='function')?_itemByNameFast(productName):null;
+  var opts=[], allow={'UNKNOWN':1};
+  if(it){
+    try{
+      _lotNetBreakdown(it).rows.forEach(function(r){
+        if((Number(r.net)||0)>0.0005){ var v=String(r.lot||'').trim(); var K=v.toUpperCase(); if(v&&!allow[K]){ allow[K]=1; opts.push({v:v,net:r.net}); } }
+      });
+    }catch(e){}
+  }
+  opts.sort(function(a,b){ return String(b.v).localeCompare(String(a.v),undefined,{numeric:true}); });
+  return {opts:opts, allow:allow};
+}
+function _ordLineProductOf(inp){
+  var row=inp&&inp.closest?inp.closest('.ord-line'):null;
+  var pe=row&&row.querySelector('.ord-line-product');
+  return pe?pe.value:'';
+}
+function _fillOrderLotList(inp, productName){
+  try{
+    var dl=document.getElementById('ordLotList'); if(!dl) return;
+    if(productName==null) productName=_ordLineProductOf(inp);
+    var info=_orderLotInfo(productName);
+    var html=info.opts.map(function(o){ return '<option value="'+esc(o.v)+'">'+esc(fmtNum2(o.net))+' lbs in stock</option>'; }).join('');
+    html+='<option value="Unknown">lot not known</option>';
+    dl.innerHTML=html;
+    if(inp) inp.dataset.lotAllow=Object.keys(info.allow).join('|');
+  }catch(e){}
+}
+window._fillOrderLotList=_fillOrderLotList;
+function _validateOrderLotValue(value, productName){
+  var v=String(value||'').trim(); if(!v) return true;
+  return !!_orderLotInfo(productName).allow[v.toUpperCase()];
+}
+function _validateOrderLot(inp){
+  try{
+    var v=String(inp.value||'').trim(); if(!v) return;
+    var pn=_ordLineProductOf(inp);
+    if(!_validateOrderLotValue(v, pn)){
+      notify('"'+v+'" isn\'t an in-stock lot for '+(pn||'this product')+'. Pick an available lot # or "Unknown".',{kind:'error'});
+      inp.value=''; _fillOrderLotList(inp, pn); try{ inp.focus(); }catch(e){}
+    }
+  }catch(e){}
+}
+window._validateOrderLot=_validateOrderLot;
 async function _postTxnLots(txnId,lots){
   var r=await fetch('/api/txn-lots',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({txnId:txnId,lots:lots})});
   var j=await r.json(); if(!r.ok||!j.success) throw new Error(j.error||('HTTP '+r.status));

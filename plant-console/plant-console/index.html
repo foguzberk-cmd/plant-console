@@ -5654,7 +5654,6 @@ async function saveOrder(orderFields){
   // matching, but the lot cache keys only off record COUNTS — editing an
   // existing order never changed those, so the balances stayed stale. Bust it.
   try{ _lotCache.key=''; }catch(e){}
-  try{ _needLotCountCache.key=''; }catch(e){}
   // BUG FIX: _recentlyAddedOrders only re-adds an order that's MISSING from
   // a pull's response — it does nothing to protect an order that's already
   // ON the server (this one) from being wholesale-overwritten by a pull
@@ -22337,7 +22336,16 @@ function _txnSigned(t){
   if(t.type==='shipment'||t.type==='vendor_credit') return -Math.abs(q);
   return Math.abs(q);
 }
-function _txnItem(t){ return items.find(function(x){ return x.id===t.itemId; }); }
+// Cached id -> item map. _txnItem is called once per transaction in the hot lot
+// paths (the needs-a-lot count scans 54k+); an items.find() per call was 54M
+// scans and the real source of the Orders-tab lag. Rebuilt when items change.
+var _itemByIdCache={key:'',map:null};
+function _itemById(id){
+  var k=items.length+'|'+(items[0]&&items[0].id||'');
+  if(_itemByIdCache.key!==k){ var m={}; for(var i=0;i<items.length;i++){ if(items[i]) m[items[i].id]=items[i]; } _itemByIdCache={key:k,map:m}; }
+  return _itemByIdCache.map[id]||null;
+}
+function _txnItem(t){ return t?_itemById(t.itemId):null; }
 function _lotTrackedTxn(t){
   if(!t||!t.docId) return false;
   if(['receive','shipment','return','vendor_credit','adjustment'].indexOf(t.type)<0) return false;
@@ -22665,7 +22673,11 @@ function _needLotCount(){
   // Counting _txnNeedsLot across every transaction is O(tens of thousands) now
   // that lot tracking covers all products; memoize it so re-renders (e.g. the
   // orders search) don't recompute it unless the underlying data changed.
-  var key=transactions.length+'|'+Object.keys(txnLots||{}).length+'|'+(orders||[]).length;
+  // Keyed off transactions + txnLots only — NOT orders. Creating/deleting an
+  // order doesn't change which transactions need a lot (an un-shipped order is
+  // not a transaction), so order ops keep the cached value and stay fluent; the
+  // count refreshes on the next sync (transaction count changes) or lot save.
+  var key=transactions.length+'|'+Object.keys(txnLots||{}).length;
   if(_needLotCountCache.key===key) return _needLotCountCache.n;
   var n=transactions.filter(_txnNeedsLot).length;
   _needLotCountCache={key:key,n:n};

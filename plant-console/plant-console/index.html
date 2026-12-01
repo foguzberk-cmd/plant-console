@@ -19863,6 +19863,13 @@ function exportScaleLogToExcel(){
   }
 }
 
+// iOS Safari — including "Add to Home Screen" web-app mode, which the plant's
+// iPads use — does not reliably print via the hide-everything-but-the-label
+// @media-print trick (window.print() is often a no-op or prints blank there).
+function _isIOSDevice(){
+  var ua=navigator.userAgent||'';
+  return /iPad|iPhone|iPod/.test(ua) || (navigator.platform==='MacIntel' && navigator.maxTouchPoints>1);
+}
 function doPrintLabel(entry){
   var labelSize=getLabelSize(entry.department);
   var labelW=labelSize.w+'in', labelH=labelSize.h+'in';
@@ -19938,6 +19945,28 @@ function doPrintLabel(entry){
   // A long flat delay avoids that regardless of exactly when Android's
   // print flow actually reads the page.
   setTimeout(cleanup,60000);
+
+  // iOS: print the label from its OWN window (it carries the same px-converted
+  // markup + a matching @page size). iOS prints that reliably; in home-screen
+  // app mode window.open escapes to Safari, where printing works. Desktop and
+  // Android keep the in-place window.print() below.
+  if(_isIOSDevice()){
+    var pw=window.open('','_blank');
+    if(!pw){ throw new Error('Pop-up blocked — on iPad/iPhone allow pop-ups for this site (Settings ▸ Safari ▸ Block Pop-ups: off) so the label can print.'); }
+    pw.document.open();
+    pw.document.write('<!DOCTYPE html><html><head><meta charset="utf-8">'
+      +'<meta name="viewport" content="width=device-width,initial-scale=1"><title>Label</title><style>'
+      +'@page{size:'+labelW+' '+labelH+';margin:0}'
+      +'html,body{margin:0;padding:0;-webkit-print-color-adjust:exact;print-color-adjust:exact;color-adjust:exact}'
+      +'#lbl{position:relative;width:'+labelWpx+';height:'+labelHpx+';overflow:hidden;font-family:Arial,Helvetica,sans-serif;color:#000;background:#fff}'
+      +'#lbl *{-webkit-print-color-adjust:exact;print-color-adjust:exact}'
+      +'</style></head><body><div id="lbl">'+area.innerHTML+'</div>'
+      +'<scr'+'ipt>window.onload=function(){setTimeout(function(){try{window.focus();window.print();}catch(e){}},400);};window.onafterprint=function(){try{window.close();}catch(e){}};</scr'+'ipt>'
+      +'</body></html>');
+    pw.document.close();
+    area.innerHTML=''; // nothing to print from the main document on iOS
+    return;
+  }
 
   window.print();
 }

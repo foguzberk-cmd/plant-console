@@ -4598,6 +4598,7 @@ window.toggleOrdersRow=toggleOrdersRow;
 function renderOrdersPage(){
   var s=SECTIONS.find(function(x){return x.id==='orders';});
   view.innerHTML='<div class="eyebrow">'+s.kicker+'</div><h2>'+s.title+'</h2><p class="lede">'+s.lede+'</p>'
+    +'<datalist id="ordLotList">'+(typeof _allSavedLots==='function'?_allSavedLots():[]).map(function(x){ return '<option value="'+esc(x)+'">'; }).join('')+'</datalist>'
     +'<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:14px">'
       +(hasPerm('createOrders')?'<button class="btn btn-primary btn-sm" onclick="showNewOrderForm()">+ New Order</button>':'')
       +(hasPerm('editOrders')?'<button id="matchQbBtn" class="btn btn-sm" onclick="matchOrdersWithQuickBooks()" title="Checks each not-yet-shipped order for a matching QuickBooks Invoice (same customer, invoiced on or after the order date) and moves it to Shipped Orders. Also rescans for any 0-count line that hasn\'t been rescheduled to the next day yet.">Match with QuickBooks</button>':'')
@@ -4993,9 +4994,9 @@ function _orderDatalists(){
   // what's needed for "show me what came in most recently first, and let
   // me see at a glance how old each one is" — so the product field now
   // has its own custom-built, JS-driven suggestion dropdown instead.
-  var lotOpts=(typeof _allSavedLots==='function'?_allSavedLots():[]).map(function(l){return '<option value="'+esc(l)+'">';}).join('');
-  return '<datalist id="ordersCustomerList">'+customerNames.map(function(n){return '<option value="'+esc(n)+'">';}).join('')+'</datalist>'
-    +'<datalist id="ordLotList">'+lotOpts+'</datalist>';
+  // (The #ordLotList datalist is rendered once at the orders-page level, so the
+  // form's Lot # inputs reference it without re-emitting it here.)
+  return '<datalist id="ordersCustomerList">'+customerNames.map(function(n){return '<option value="'+esc(n)+'">';}).join('')+'</datalist>';
 }
 // ===== Product suggestions for order lines — sorted by last-purchased
 // date (most recent first), with a color cue for how long ago that was.
@@ -21650,12 +21651,23 @@ window.openPortalAccess=openPortalAccess;
 // Add a category here to lot-track it too — everything else follows this one rule.
 var LOT_TRACKED_CATEGORIES=/^\s*(gyro|sujuk|sucuk)/i;
 function _isGyroItem(it){ return !!(it && LOT_TRACKED_CATEGORIES.test(String(it.groupName||''))); }
+// Cached UPPERCASE-name -> item index. Rebuilt when the item list changes.
+// Avoids an O(items) scan per lookup — order lines call this for every row.
+var _itemNameIdx={key:'', map:null};
+function _itemByNameFast(name){
+  var k=items.length+'|'+(items[0]&&items[0].id||'');
+  if(_itemNameIdx.key!==k){ var m={}; items.forEach(function(x){ if(x&&x.name){ m[x.name.trim().toUpperCase()]=x; } }); _itemNameIdx={key:k, map:m}; }
+  var n=String(name||'').trim().toUpperCase(); if(!n) return null;
+  var it=_itemNameIdx.map[n];
+  if(!it && n.indexOf(':')>=0) it=_itemNameIdx.map[n.slice(n.lastIndexOf(':')+1).trim()];
+  return it||null;
+}
 function _gyroItemByName(name){
   var n=String(name||'').trim().toUpperCase(); if(!n) return null;
-  var it=items.find(function(x){ return x && x.name && x.name.trim().toUpperCase()===n; });
+  var it=_itemByNameFast(n);
   // Orders made from a QuickBooks invoice may carry the category in front
   // ("SUJUK:SUJUK LIDER BEEF RING MILD") — match on the part after the last ':'.
-  if(!it && n.indexOf(':')>=0){ var short=n.slice(n.lastIndexOf(':')+1).trim(); it=items.find(function(x){ return x && x.name && x.name.trim().toUpperCase()===short; }); if(!it&&/^\s*(gyro|sujuk|sucuk)\s*:/i.test(n)) return {id:'',name:short,groupName:n.split(':')[0]}; }
+  if(!it && n.indexOf(':')>=0 && /^\s*(gyro|sujuk|sucuk)\s*:/i.test(n)){ return {id:'',name:n.slice(n.lastIndexOf(':')+1).trim(),groupName:n.split(':')[0]}; }
   return _isGyroItem(it)?it:null;
 }
 // Lot tracking covers ALL real products (Nov 2026): any inventory / non-
@@ -21796,24 +21808,19 @@ function openItemLots(itemId){
 }
 window.openItemLots=openItemLots;
 
-// Order rows: the Lot # box next to Count (GYRO products only).
+// Order rows: the Lot # box next to Count. Shows for every real product;
+// hidden only for Service/Category lines. Uses the cached name index and the
+// ONE shared #ordLotList datalist (rendered once per orders render) instead of
+// a per-line datalist + a 1,033-item scan — that per-line work was what made
+// the Orders tab crawl once lot tracking covered all products.
 function _orderLotInputHtml(o,l,li){
   var nm=String(l.product||'').trim(); if(!nm) return ''; // nothing to lot on an empty line
-  // If this line's product matches a Service/Category item, it gets no lot box.
-  var up=nm.toUpperCase();
-  var raw=items.find(function(x){ return x&&x.name&&x.name.trim().toUpperCase()===up; });
-  if(!raw && up.indexOf(':')>=0){ var sh=up.slice(up.lastIndexOf(':')+1).trim(); raw=items.find(function(x){ return x&&x.name&&x.name.trim().toUpperCase()===sh; }); }
+  var raw=_itemByNameFast(nm);
   if(raw && (raw.type==='Service'||raw.type==='Category')) return '';
-  var it=_lotTrackedItem(raw)?raw:null;
-  var lots = it
-    ? _lotSuggestions(it).map(function(x){ var e=_lotsFor(it.id).find(function(y){ return String(y.lot).toUpperCase()===String(x).toUpperCase(); }); return {lot:x,qty:e?e.qty:null}; })
-    : _allSavedLots().map(function(x){ return {lot:x,qty:null}; });
-  var dl='dl-lot-'+esc(o.id)+'-'+li;
   // Amber only when a lot is actually required (a GYRO/SUJUK line with a count);
   // for every other product the lot is optional, so the box stays neutral.
   var mustLot=_needsLot(l.product,l.finalCount) && !String(l.lot||'').trim();
-  return '<input type="text" id="lot-'+esc(o.id)+'-'+li+'" list="'+dl+'" value="'+esc(l.lot||'')+'" placeholder="Lot #" title="Lot # for this product" onchange="updateOrderLineLot(\''+esc(o.id)+'\','+li+',this.value)" style="width:86px;flex-shrink:0;padding:5px 6px;border:1.5px solid '+(mustLot?'#d9a441':'var(--line)')+';border-radius:6px;font-size:12px;font-family:var(--mono);background:var(--bg);color:var(--ink)">'
-    +'<datalist id="'+dl+'">'+lots.map(function(x){ return '<option value="'+esc(x.lot)+'">'+esc(x.lot)+(x.qty!=null?' — '+fmtNum2(x.qty)+' assigned':'')+'</option>'; }).join('')+'</datalist>';
+  return '<input type="text" id="lot-'+esc(o.id)+'-'+li+'" list="ordLotList" value="'+esc(l.lot||'')+'" placeholder="Lot #" title="Lot # for this product" onchange="updateOrderLineLot(\''+esc(o.id)+'\','+li+',this.value)" style="width:86px;flex-shrink:0;padding:5px 6px;border:1.5px solid '+(mustLot?'#d9a441':'var(--line)')+';border-radius:6px;font-size:12px;font-family:var(--mono);background:var(--bg);color:var(--ink)">';
 }
 function _needsLot(product,count){
   if(!_gyroItemByName(product)) return false;

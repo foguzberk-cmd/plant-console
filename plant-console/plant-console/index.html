@@ -16039,7 +16039,7 @@ var _ITEMS_NCOLS=8; // columns in the main Items table (lot sub-rows span the re
 function itemsTable(list){
   if(!list.length) return '<div style="padding:28px 24px;text-align:center;color:var(--muted);font-size:13px">No items match the current filters.</div>';
   var avgDailyQtyById=_itemsAvgDailyQtySoldTrailing28();
-  return '<table class="txn-table"><thead><tr><th>SKU</th><th>Product Name</th><th>Sales Description</th><th style="text-align:right">Quantity</th><th style="text-align:right" title="Last purchase price: the unit price on the most recent QuickBooks bill for this product">LPP</th><th style="text-align:right" title="Sales price listed in QuickBooks">Price</th><th style="text-align:right;border-left:1.5px solid var(--line)" title="Current on-hand ÷ average daily units shipped over the trailing 28 days">Days of Supply</th><th></th></tr></thead><tbody>'+list.map(function(it){ return itemRow(it,avgDailyQtyById)+_itemLotSubRowsHtml(it,_ITEMS_NCOLS); }).join('')+'</tbody></table>';
+  return '<table class="txn-table"><thead><tr><th>SKU</th><th>Product Name</th><th>Sales Description</th><th style="text-align:right">Quantity</th><th style="text-align:right" title="Last purchase price: the unit price on the most recent QuickBooks bill for this product">LPP</th><th style="text-align:right" title="Sales price listed in QuickBooks">Price</th><th style="text-align:right;border-left:1.5px solid var(--line)" title="Current on-hand ÷ average daily units shipped over the trailing 28 days">Days of Supply</th><th></th></tr></thead><tbody>'+list.map(function(it){ return itemRow(it,avgDailyQtyById)+(_itemLotsCollapsed[it.id]?'':_itemLotSubRowsHtml(it,_ITEMS_NCOLS)); }).join('')+'</tbody></table>';
 }
 
 function renderItemsTable(){
@@ -20030,7 +20030,7 @@ function renderTransactions(){
       <input type="date" id="txnDateFrom" onchange="renderTxnTable()" title="From date" style="padding:8px 10px;border:1.5px solid var(--line);border-radius:9px;font-size:13px;background:var(--bg);color:var(--ink);outline:none"/>
       <span style="color:var(--muted);font-size:12px">to</span>
             <input type="date" id="txnDateTo" onchange="renderTxnTable()" title="To date" style="padding:8px 10px;border:1.5px solid var(--line);border-radius:9px;font-size:13px;background:var(--bg);color:var(--ink);outline:none"/>
-      <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;white-space:nowrap"><input type="checkbox" id="txnMissingLot" onchange="_txnMissingOnly=this.checked;_txnUnlottedAll=false;renderTxnTable()"> Missing lot # only <span id="txnMissingCount" style="color:#c4512c;font-weight:700"></span></label>
+      <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;white-space:nowrap"><input type="checkbox" id="txnMissingLot" onchange="_txnMissingOnly=this.checked;_txnUnlottedAll=false;_lotAssignScopeName='';_lotScopeShowAll={};renderTxnTable()"> Missing lot # only <span id="txnMissingCount" style="color:#c4512c;font-weight:700"></span></label>
       <span id="txnUnlottedNote" style="font-size:12px;color:#c4512c;font-weight:600;white-space:nowrap"></span>
       <button class="btn btn-sm" onclick="clearTxnFilters()">Clear</button>
     </div>
@@ -20042,6 +20042,7 @@ function clearTxnFilters(){
   var ids=['txnSearch','txnTypeFilter','txnDateFrom','txnDateTo'];
   ids.forEach(function(id){var el=document.getElementById(id);if(el)el.value='';});
   _txnUnlottedAll=false; // leave the product-reconciliation (show-all-unlotted) mode
+  _lotAssignScopeName=''; _lotScopeShowAll={};
   renderTxnTable();
 }
 // Returns a comparable epoch-ms value for ordering a transaction within a day.
@@ -20185,6 +20186,16 @@ function renderTxnTable(){
       fullLines.sort(function(a,b){ return (Number(a.lineNum)||0)-(Number(b.lineNum)||0); });
       var fullNeed=fullLines.filter(_txnNeedsLotView).length;
       var fullTotalQty=fullLines.reduce(function(s,t){ return s+(Number(t.qty)||0); },0);
+      // Product-scoped assign flow: show only the line(s) for the product being
+      // reconciled, unless the user asked to see the whole transaction.
+      var _scopeName=_lotAssignScopeName;
+      var _scopeOn=!!(_scopeName && !_lotScopeShowAll[g.docId]);
+      var shownLines=fullLines, _scopeHidden=0;
+      if(_scopeOn){
+        var _sn=_scopeName.trim().toLowerCase();
+        var _sl=fullLines.filter(function(t){ var it=items.find(function(x){return x.id===t.itemId;}); var nm=it?it.name:(t.lineDesc||t.desc||''); return String(nm).trim().toLowerCase()===_sn; });
+        if(_sl.length){ shownLines=_sl; _scopeHidden=fullLines.length-_sl.length; }
+      }
       var mainRow='<tr style="cursor:pointer'+(_need?';background:#fff4e5;box-shadow:inset 4px 0 0 #c4512c':'')+'" onclick="toggleTxnExpand(this.dataset.doc)" ondblclick="openEditDoc(this.dataset.doc)" data-doc="'+g.docId+'">'
         +'<td class="txn-date" style="white-space:nowrap;min-width:110px"><span style="display:inline-block;width:14px;color:var(--muted);transition:transform .15s;transform:rotate('+(expanded?'90deg':'0deg')+')">&#9656;</span>'+ds+'</td>'
         +'<td><div class="txn-num">'+esc(g.num||'—')+(_need?' <span onclick="event.stopPropagation();openTxnForLots(this.getAttribute(\'data-doc\'))" data-doc="'+esc(g.docId)+'" title="Open the full transaction and assign lots one by one" style="margin-left:6px;padding:1px 7px;border-radius:999px;background:#c4512c;color:#fff;font-size:10.5px;font-weight:700;font-family:var(--sans,inherit);cursor:pointer;text-decoration:underline;text-underline-offset:2px">'+(fullNeed||_need)+' need lot #</span>':'')+'</div><div class="txn-desc">'+itemCount+' item'+(itemCount!==1?'s':'')+(g.desc&&g.desc!=='Opening count'?' · '+esc(g.desc):'')+'</div></td>'
@@ -20195,7 +20206,7 @@ function renderTxnTable(){
         +'</td></tr>';
       var detailRow='';
       if(expanded){
-        var lineRows=fullLines.map(function(t){
+        var lineRows=shownLines.map(function(t){
           var it=items.find(function(x){return x.id===t.itemId;});
           // Falling back straight to t.itemId here is what showed the raw
           // "__acct_bill_40277_2__" placeholder — that string was only ever
@@ -20236,7 +20247,14 @@ function renderTxnTable(){
             +'<td style="font-family:var(--mono);font-size:12px;text-align:right">'+fmtMoney(price)+' &middot; <b>$'+lv.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})+'</b></td>'
             +'<td></td></tr>';
         }).join('');
-        var hdrRow='<tr style="background:#faf6ee"><td></td><td colspan="4" style="padding:7px 12px;font-size:12px;color:var(--muted)">Full transaction · '+fullLines.length+' line'+(fullLines.length!==1?'s':'')+' · net '+fmtNum2(fullTotalQty)+' lbs'+(fullNeed?' · <b style="color:#c4512c">'+fullNeed+' still need'+(fullNeed!==1?'':'s')+' a lot #</b> — assign each below':' · all lots assigned ✓')+'</td></tr>';
+        var hdrRow;
+        if(_scopeOn && _scopeHidden>0){
+          var shownNeed=shownLines.filter(_txnNeedsLotView).length;
+          var shownQty=shownLines.reduce(function(s,t){ return s+(Number(t.qty)||0); },0);
+          hdrRow='<tr style="background:#faf6ee"><td></td><td colspan="4" style="padding:7px 12px;font-size:12px;color:var(--muted)">Showing <b>'+esc(_scopeName)+'</b> only · '+shownLines.length+' line'+(shownLines.length!==1?'s':'')+' · '+fmtNum2(shownQty)+' lbs'+(shownNeed?' · <b style="color:#c4512c">'+shownNeed+' still need'+(shownNeed!==1?'':'s')+' a lot #</b> — assign below':' · lot assigned ✓')+' &nbsp;·&nbsp; <a href="#" onclick="_toggleDocLotScope(\''+_jsStrEsc(g.docId)+'\');return false" style="color:var(--cold);font-weight:600">show all '+fullLines.length+' lines ›</a></td></tr>';
+        } else {
+          hdrRow='<tr style="background:#faf6ee"><td></td><td colspan="4" style="padding:7px 12px;font-size:12px;color:var(--muted)">Full transaction · '+fullLines.length+' line'+(fullLines.length!==1?'s':'')+' · net '+fmtNum2(fullTotalQty)+' lbs'+(fullNeed?' · <b style="color:#c4512c">'+fullNeed+' still need'+(fullNeed!==1?'':'s')+' a lot #</b> — assign each below':' · all lots assigned ✓')+(_scopeName&&_lotScopeShowAll[g.docId]?' &nbsp;·&nbsp; <a href="#" onclick="_toggleDocLotScope(\''+_jsStrEsc(g.docId)+'\');return false" style="color:var(--cold);font-weight:600">show only '+esc(_scopeName)+' ›</a>':'')+'</td></tr>';
+        }
         detailRow='<tr><td colspan="5" style="padding:0"><table style="width:100%;border-collapse:collapse"><tbody>'+hdrRow+lineRows+'</tbody></table></td></tr>';
       }
       return mainRow+detailRow;
@@ -22453,6 +22471,20 @@ function _txnUnlotted(t){ return _lotTrackedTxn(t) && !_effectiveTxnLots(t); }
 // Turned on only by goAssignLotsInTransactions(name,{all:true}); any manual use
 // of the Missing checkbox or Clear turns it back off.
 var _txnUnlottedAll=false;
+// When the user drills in from a single product's "N movements not tied to a
+// lot — assign in Transactions" link, we scope every expanded transaction to
+// just that product's line(s), so a shipment with 10 products doesn't bury the
+// one line they're actually reconciling. Set by goAssignLotsInTransactions with
+// the product name; _lotScopeShowAll is a per-doc override so they can reveal
+// the whole transaction on demand.
+var _lotAssignScopeName='';
+var _lotScopeShowAll={};
+function _toggleDocLotScope(docId){
+  if(!docId) return;
+  _lotScopeShowAll[docId]=!_lotScopeShowAll[docId];
+  try{ renderTxnTable(); }catch(e){}
+}
+window._toggleDocLotScope=_toggleDocLotScope;
 function _txnNeedsLotView(t){ return _txnUnlottedAll ? _txnUnlotted(t) : _txnNeedsLot(t); }
 function _itemUnlottedCount(it){ return transactions.filter(function(t){ return t.itemId===it.id && _txnUnlotted(t); }).length; }
 // Items breakdown, from transactions
@@ -22474,6 +22506,11 @@ function goAssignLotsInTransactions(itemName, opts){
   var _origin=currentSectionId;
   _txnMissingOnly=true;
   _txnUnlottedAll=!!opts.all; // {all:true} = also reach pre-count unlotted shipments
+  // Scope expanded transactions to this one product, so a 10-product shipment
+  // only shows the line being reconciled. Empty name (generic "assign all"
+  // entry) leaves every line visible.
+  _lotAssignScopeName=(itemName||'').trim();
+  _lotScopeShowAll={};
   select('transactions');
   setTimeout(function(){
     var s=document.getElementById('txnSearch'); if(s){ s.value=itemName||''; }
@@ -22701,8 +22738,28 @@ function _itemLotSubRowsHtml(it,ncols){
   }
   return out;
 }
-// Items: no lot editing here any more — status only
-function _itemLotsBadgeHtml(it){ return ''; }
+// Items: no lot editing here any more — status only.
+// Each lot-tracked product gets a small chevron that expands/collapses its
+// lot # breakdown sub-rows. Default = expanded (preserves prior behavior);
+// when collapsed we skip _itemLotSubRowsHtml entirely, which also saves work.
+var _itemLotsCollapsed={};
+function toggleItemLots(id){
+  if(id==null) return;
+  _itemLotsCollapsed[id]=!_itemLotsCollapsed[id];
+  try{ renderItemsTable(); }catch(e){}
+}
+window.toggleItemLots=toggleItemLots;
+function _itemLotsBadgeHtml(it){
+  if(!_isGyroItem(it)) return '';
+  var collapsed=!!(it&&_itemLotsCollapsed[it.id]);
+  var idJs=String(it&&it.id!=null?it.id:'').replace(/\\/g,'\\\\').replace(/'/g,"\\'");
+  return ' <button type="button" onclick="event.stopPropagation();toggleItemLots(\''+idJs+'\')" '
+    +'title="'+(collapsed?'Show':'Hide')+' lot # breakdown" '
+    +'style="display:inline-flex;align-items:center;gap:4px;border:1px solid var(--line);background:var(--bg);'
+    +'border-radius:6px;padding:1px 7px;margin-left:8px;cursor:pointer;font-size:10.5px;font-weight:600;'
+    +'color:var(--cold);font-family:var(--mono);vertical-align:middle;line-height:1.6">'
+    +'<span style="display:inline-block;transition:transform .12s;transform:rotate('+(collapsed?'0':'90')+'deg)">&#9656;</span>lots</button>';
+}
 // Orders tab: lots are assigned in Transactions now — just a pointer
 var _needLotCountCache={key:'',n:0};
 function _needLotCount(){

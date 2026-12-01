@@ -4595,6 +4595,16 @@ function toggleOrdersRow(elId,openKey){
   if(chev) chev.style.transform=opening?'rotate(90deg)':'';
 }
 window.toggleOrdersRow=toggleOrdersRow;
+// Debounced orders search: re-render the (potentially large) order lists once
+// the user pauses typing, not on every keystroke — each re-render redraws both
+// summaries, so per-keystroke rendering made the box feel stuck.
+var _ordersSearchTimer=null;
+function _ordersSearchInput(v){
+  _ordersSearchQuery=v;
+  clearTimeout(_ordersSearchTimer);
+  _ordersSearchTimer=setTimeout(function(){ try{ _renderOrdersWeekSummary(); _renderShippedOrdersSummary(); }catch(e){} },180);
+}
+window._ordersSearchInput=_ordersSearchInput;
 function renderOrdersPage(){
   var s=SECTIONS.find(function(x){return x.id==='orders';});
   view.innerHTML='<div class="eyebrow">'+s.kicker+'</div><h2>'+s.title+'</h2><p class="lede">'+s.lede+'</p>'
@@ -4604,7 +4614,7 @@ function renderOrdersPage(){
       +(hasPerm('editOrders')?'<button id="matchQbBtn" class="btn btn-sm" onclick="matchOrdersWithQuickBooks()" title="Checks each not-yet-shipped order for a matching QuickBooks Invoice (same customer, invoiced on or after the order date) and moves it to Shipped Orders. Also rescans for any 0-count line that hasn\'t been rescheduled to the next day yet.">Match with QuickBooks</button>':'')
       +'<button class="btn btn-sm" onclick="printProcessingSheet(orders.filter(function(o){return !o.shipped;}).map(function(o){return o.id;}),\'Processing — All Drivers\')" title="Prints every product across all Received Orders (any driver) that\'s checked as needing processing">🏭 Print processing sheet</button>'
       +'<button class="btn btn-sm" onclick="showManageDriversModal()" title="Add, rename, or remove drivers — renaming merges duplicates (e.g. two case variants of the same name) into one">🚚 Manage drivers</button>'
-      +'<input id="ordersSearch" type="text" placeholder="Search customer, product, description, driver…" value="'+esc(_ordersSearchQuery)+'" oninput="_ordersSearchQuery=this.value;_renderOrdersWeekSummary();_renderShippedOrdersSummary()" style="flex:1;min-width:220px;padding:9px 12px;border:1.5px solid var(--line);border-radius:9px;font-size:13px;background:var(--panel);color:var(--ink)"/>'
+      +'<input id="ordersSearch" type="text" placeholder="Search customer, product, description, driver…" value="'+esc(_ordersSearchQuery)+'" oninput="_ordersSearchInput(this.value)" style="flex:1;min-width:220px;padding:9px 12px;border:1.5px solid var(--line);border-radius:9px;font-size:13px;background:var(--panel);color:var(--ink)"/>'
     +'</div>'
     +'<div id="newOrderFormWrap"></div>'
     +'<div style="padding:12px 16px;background:#EAF3EC;border:1px solid var(--line);border-bottom:none;border-radius:14px 14px 0 0;font-weight:700;font-size:13px;letter-spacing:.02em;color:#1b5e2f">Shipped Orders <span style="font-weight:400;color:var(--muted)">— invoiced in QuickBooks</span></div>'
@@ -5644,6 +5654,7 @@ async function saveOrder(orderFields){
   // matching, but the lot cache keys only off record COUNTS — editing an
   // existing order never changed those, so the balances stayed stale. Bust it.
   try{ _lotCache.key=''; }catch(e){}
+  try{ _needLotCountCache.key=''; }catch(e){}
   // BUG FIX: _recentlyAddedOrders only re-adds an order that's MISSING from
   // a pull's response — it does nothing to protect an order that's already
   // ON the server (this one) from being wholesale-overwritten by a pull
@@ -22649,10 +22660,21 @@ function _itemLotSubRowsHtml(it,ncols){
 // Items: no lot editing here any more — status only
 function _itemLotsBadgeHtml(it){ return ''; }
 // Orders tab: lots are assigned in Transactions now — just a pointer
+var _needLotCountCache={key:'',n:0};
+function _needLotCount(){
+  // Counting _txnNeedsLot across every transaction is O(tens of thousands) now
+  // that lot tracking covers all products; memoize it so re-renders (e.g. the
+  // orders search) don't recompute it unless the underlying data changed.
+  var key=transactions.length+'|'+Object.keys(txnLots||{}).length+'|'+(orders||[]).length;
+  if(_needLotCountCache.key===key) return _needLotCountCache.n;
+  var n=transactions.filter(_txnNeedsLot).length;
+  _needLotCountCache={key:key,n:n};
+  return n;
+}
 function renderLotMissingPanel(){
   var el=document.getElementById('lotMissingPanel'); if(!el) return;
   if(!hasPerm('editTxns')&&!hasPerm('viewTxns')){ el.innerHTML=''; return; }
-  var n=transactions.filter(_txnNeedsLot).length;
+  var n=_needLotCount();
   el.innerHTML=n?'<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:13px;padding:8px 12px;border:1px solid #e0c56b;border-left:4px solid #c4512c;border-radius:10px;background:var(--panel)">⚠ <b>'+n+' transaction line'+(n!==1?'s':'')+'</b> need a lot #. <button class="btn btn-sm btn-primary" onclick="goAssignLotsInTransactions(\'\')">Assign in Transactions ›</button></div>':'';
 }
 // Transactions: the lot cell on a product line

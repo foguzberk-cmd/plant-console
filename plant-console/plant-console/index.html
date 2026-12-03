@@ -5278,7 +5278,10 @@ function _orderLineRowHtml(line,isFirst,o){
     +'<input type="text" class="ord-line-description" value="'+esc(line.description||'')+'" placeholder="Description" style="padding:7px 8px;border:1.5px solid var(--line);border-radius:7px;font-size:12.5px;background:var(--bg);color:var(--ink)"/>'
     +'<input type="text" class="ord-line-quantity" value="'+esc(line.quantity||'')+'" placeholder="Qty" onkeydown="if(event.key===\'Enter\'){event.preventDefault();_orderLineEnterAddsRow(this);}" style="padding:7px 6px;border:1.5px solid var(--line);border-radius:7px;font-size:12.5px;background:var(--bg);color:var(--ink)"/>'
     +'<input type="text" class="ord-line-finalcount" value="'+esc(line.finalCount||'')+'" placeholder="Count" title="Final physical count for this product" style="padding:7px 6px;border:1.5px solid var(--line);border-radius:7px;font-size:12px;font-family:var(--mono);background:var(--bg);color:var(--ink)"/>'
-    +'<input type="text" class="ord-line-lot" list="ordLotList" value="'+esc(line.lot||'')+'" placeholder="Lot #" title="Lot # this product shipped from — only in-stock lots or Unknown" onfocus="_fillOrderLotList(this)" onchange="_validateOrderLot(this)" style="padding:7px 6px;border:1.5px solid var(--line);border-radius:7px;font-size:12px;font-family:var(--mono);background:var(--bg);color:var(--ink)"/>'
+    +'<span style="position:relative;display:inline-flex;align-items:center;width:100%">'
+      +'<input type="text" class="ord-line-lot" value="'+esc(line.lot||'')+'" placeholder="Lot #" readonly title="Tap to pick an in-stock lot or Unknown" onclick="openOrderLotMenu(this)" onchange="_validateOrderLot(this)" style="width:100%;padding:7px 20px 7px 6px;border:1.5px solid var(--line);border-radius:7px;font-size:12px;font-family:var(--mono);background:var(--bg);color:var(--ink);cursor:pointer"/>'
+      +'<span onclick="openOrderLotMenu(this.previousElementSibling)" style="position:absolute;right:6px;color:var(--muted);font-size:10px;cursor:pointer">▾</span>'
+    +'</span>'
     +'<button type="button" title="Remove this product" onclick="_removeOrderLine(this)" style="border:0;background:transparent;cursor:pointer;color:#b8460b;font-size:15px">✕</button>'
   +'</div>';
 }
@@ -21881,7 +21884,10 @@ function _orderLotInputHtml(o,l,li){
   // Amber only when a lot is actually required (a GYRO/SUJUK line with a count);
   // for every other product the lot is optional, so the box stays neutral.
   var mustLot=_needsLot(l.product,l.finalCount) && !String(l.lot||'').trim();
-  return '<input type="text" id="lot-'+esc(o.id)+'-'+li+'" list="ordLotList" value="'+esc(l.lot||'')+'" placeholder="Lot #" title="Lot # for this product — only in-stock lots or Unknown" onfocus="_fillOrderLotList(this,\''+_jsStrEsc(l.product||'')+'\')" onchange="updateOrderLineLot(\''+esc(o.id)+'\','+li+',this.value)" style="width:86px;flex-shrink:0;padding:5px 6px;border:1.5px solid '+(mustLot?'#d9a441':'var(--line)')+';border-radius:6px;font-size:12px;font-family:var(--mono);background:var(--bg);color:var(--ink)">';
+  return '<span style="position:relative;display:inline-flex;align-items:center;width:86px;flex-shrink:0">'
+    +'<input type="text" id="lot-'+esc(o.id)+'-'+li+'" data-lot-product="'+esc(l.product||'')+'" value="'+esc(l.lot||'')+'" placeholder="Lot #" readonly title="Tap to pick an in-stock lot or Unknown" onclick="openOrderLotMenu(this)" onchange="updateOrderLineLot(\''+esc(o.id)+'\','+li+',this.value)" style="width:100%;padding:5px 18px 5px 6px;border:1.5px solid '+(mustLot?'#d9a441':'var(--line)')+';border-radius:6px;font-size:12px;font-family:var(--mono);background:var(--bg);color:var(--ink);cursor:pointer">'
+    +'<span onclick="openOrderLotMenu(this.previousElementSibling)" style="position:absolute;right:5px;color:var(--muted);font-size:10px;cursor:pointer">▾</span>'
+  +'</span>';
 }
 function _needsLot(product,count){
   if(!_gyroItemByName(product)) return false;
@@ -22903,6 +22909,41 @@ function _validateOrderLot(inp){
   }catch(e){}
 }
 window._validateOrderLot=_validateOrderLot;
+// Custom tap-to-open Lot # dropdown for order lines. Replaces the native
+// <datalist>, which iOS Safari renders unreliably (especially one whose
+// options are filled on focus) — on an iPad the in-stock list simply never
+// appeared. This div-based menu works on every device, same approach as the
+// Transactions-tab lot picker. Shows only this product's in-stock lots plus
+// Unknown (and a Clear option); picking one writes the value and fires the
+// field's own change handler so the existing save/validate path still runs.
+function openOrderLotMenu(inp){
+  if(!inp) return;
+  var old=document.getElementById('orderLotMenu');
+  if(old){ var sameInp=old._inp===inp; old.remove(); if(sameInp) return; }
+  var product = (inp.dataset && inp.dataset.lotProduct!=null && inp.dataset.lotProduct!=='') ? inp.dataset.lotProduct : _ordLineProductOf(inp);
+  var info=_orderLotInfo(product);
+  var m=document.createElement('div'); m.id='orderLotMenu'; m.setAttribute('role','listbox'); m._inp=inp;
+  var r=inp.getBoundingClientRect(), z=(typeof _uiZoom==='function'?_uiZoom():1)||1;
+  m.style.cssText='position:fixed;z-index:1600;left:'+(r.left/z)+'px;top:'+((r.bottom+3)/z)+'px;min-width:'+Math.max(r.width/z,210)+'px;max-height:300px;overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:10px;box-shadow:0 12px 32px rgba(0,0,0,.18);padding:4px 0';
+  m.onmousedown=function(e){ e.preventDefault(); };
+  m.onclick=function(e){ e.stopPropagation(); };
+  var opt=function(v,note,extra){ return '<button type="button" role="option" data-v="'+esc(v)+'" style="display:flex;justify-content:space-between;align-items:center;gap:12px;width:100%;text-align:left;border:0;'+(extra||'')+'background:none;padding:10px 12px;cursor:pointer;font:600 13px var(--sans);color:var(--ink)"><span style="font-family:var(--mono)">'+esc(v)+'</span><span style="font-size:11.5px;color:var(--muted)">'+esc(note||'')+'</span></button>'; };
+  var html='';
+  info.opts.forEach(function(o){ html+=opt(o.v, fmtNum2(o.net)+' lbs in stock'); });
+  if(!info.opts.length) html+='<div style="padding:10px 12px;color:var(--muted);font-size:12.5px">No lots in stock for this product</div>';
+  html+=opt('Unknown','lot not known','border-top:1px solid var(--line);');
+  if(String(inp.value||'').trim()) html+='<button type="button" data-v="" style="display:block;width:100%;text-align:left;border:0;border-top:1px solid var(--line);background:none;padding:9px 12px;cursor:pointer;font:600 12.5px var(--sans);color:#b8460b">✕ Clear lot</button>';
+  m.innerHTML=html;
+  document.body.appendChild(m);
+  m.querySelectorAll('button[data-v]').forEach(function(bn){
+    bn.onmouseenter=function(){ bn.style.background='var(--bg)'; };
+    bn.onmouseleave=function(){ bn.style.background='none'; };
+    bn.onclick=function(){ var v=bn.getAttribute('data-v'); m.remove(); inp.value=v; try{ inp.dispatchEvent(new Event('change',{bubbles:true})); }catch(e){} };
+  });
+  setTimeout(function(){ document.addEventListener('click',function close(){ var x=document.getElementById('orderLotMenu'); if(x) x.remove(); document.removeEventListener('click',close); }); },0);
+}
+window.openOrderLotMenu=openOrderLotMenu;
+document.addEventListener('keydown',function(e){ if(e.key==='Escape'){ var x=document.getElementById('orderLotMenu'); if(x) x.remove(); } });
 async function _postTxnLots(txnId,lots){
   var r=await fetch('/api/txn-lots',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({txnId:txnId,lots:lots})});
   var j=await r.json(); if(!r.ok||!j.success) throw new Error(j.error||('HTTP '+r.status));

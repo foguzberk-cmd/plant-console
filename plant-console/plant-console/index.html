@@ -22601,6 +22601,11 @@ function _itemMissingLotCount(it){ return transactions.filter(function(t){ retur
 function goAssignLotsInTransactions(itemName, opts){
   opts=opts||{};
   var _origin=currentSectionId;
+  // Remember the origin's search text so the Back button returns you to the
+  // same filtered view instead of the whole list (the Items search lives only
+  // in its input's DOM value, which is destroyed when we leave the tab).
+  var _originSearch='';
+  if(_origin==='items'){ var _si0=document.getElementById('itemSearch'); _originSearch=_si0?_si0.value:''; }
   _txnMissingOnly=true;
   _txnUnlottedAll=!!opts.all; // {all:true} = also reach pre-count unlotted shipments
   // Scope expanded transactions to this one product, so a 10-product shipment
@@ -22622,7 +22627,14 @@ function goAssignLotsInTransactions(itemName, opts){
     // Land ready to assign: open the first matching transaction into its
     // lot-assignment view (full document + focus the first empty lot box).
     try{ var w=document.getElementById('txnTableWrap'); var first=w&&(w.querySelector('tr[data-doc]')||w.querySelector('tr[data-txn]')); if(first){ openTxnForLots(first.getAttribute('data-doc')||first.getAttribute('data-txn')); } }catch(e){}
-    if(_origin && _origin!=='transactions'){ var ss=(SECTIONS.find(function(x){return x.id===_origin;})||{}).title||'back'; _setBack(_origin, null, 'Back to '+ss); }
+    if(_origin && _origin!=='transactions'){
+      var ss=(SECTIONS.find(function(x){return x.id===_origin;})||{}).title||'back';
+      var _reopen=null;
+      if(_origin==='items' && _originSearch){
+        _reopen=function(){ var si=document.getElementById('itemSearch'); if(si){ si.value=_originSearch; try{ renderItemsTable(); }catch(e){} try{ si.scrollIntoView({block:'center'}); }catch(e){} } };
+      }
+      _setBack(_origin, _reopen, 'Back to '+ss);
+    }
   },50);
 }
 /* ======================= LOTS TAB (Nov 2026) =========================

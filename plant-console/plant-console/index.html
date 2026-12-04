@@ -1743,8 +1743,14 @@ function rerenderCurrentSection(){
       && document.activeElement.closest
       && document.activeElement.closest('#ordersWeekSummary,#ordersShippedSummary,#newOrderFormWrap');
     if(!_ordersEditingId && !ordersHasFocusedInput && document.getElementById('ordersWeekSummary')){
-      try{ _renderOrdersWeekSummary(); }catch(e){}
-      try{ _renderShippedOrdersSummary(); }catch(e){}
+      // Only redraw when the orders data actually changed (another device, a
+      // sync) — not on every 1.5s poll. Without this the whole list rebuilt
+      // every tick, blocking the main thread and making the search box lag.
+      var _sigNow=(typeof _ordersDataSig==='function')?_ordersDataSig():null;
+      if(_sigNow===null || _sigNow!==_lastOrdersRenderSig){
+        try{ _renderOrdersWeekSummary(); }catch(e){}
+        try{ _renderShippedOrdersSummary(); }catch(e){}
+      }
     }
   }
   else if(currentSectionId==='settings'){
@@ -5736,6 +5742,23 @@ window.saveOrder=saveOrder;
 window.submitNewOrder=submitNewOrder;
 window.showNewOrderForm=showNewOrderForm;
 
+// Cheap hash of everything the Orders list actually draws. The 1.5s background
+// sync poll used to re-render the whole list every tick even when nothing
+// changed — a 50–100ms main-thread block that made typing in the search box feel
+// laggy. We now re-render on that poll only when this signature changes.
+var _lastOrdersRenderSig=null;
+function _ordersDataSig(){
+  var h=5381;
+  function mix(v){ var str=(v==null?'':''+v); for(var k=0;k<str.length;k++){ h=((h<<5)+h+str.charCodeAt(k))|0; } h=(h+str.length*131)|0; }
+  mix(orders.length+';');
+  for(var i=0;i<orders.length;i++){ var o=orders[i];
+    mix(o.id); mix(o.shipped?'1':'0'); mix(o.date); mix(o.customer); mix(o.driver);
+    mix(o.editedAt||o.createdAt||''); mix(o.invoiceDocNumber||''); mix(o.poNumber||'');
+    var ls=_orderLinesOf(o);
+    for(var j=0;j<ls.length;j++){ var l=ls[j]; mix(l.product); mix(l.quantity); mix(l.finalCount); mix(l.lot); mix(l.needsProcessing?'1':'0'); }
+  }
+  return h;
+}
 function _renderOrdersWeekSummary(){
   var el=document.getElementById('ordersWeekSummary');
   if(!el) return;
@@ -5900,6 +5923,7 @@ function _renderOrdersWeekSummary(){
   });
   html+='</div>';
   el.innerHTML=html;
+  _lastOrdersRenderSig=_ordersDataSig();
 }
 function _renderOrderRow(o){
   if(_ordersEditingId===o.id){
@@ -6069,10 +6093,20 @@ function _parseQtyNumber(str){
   var m=String(str).match(/-?\d+(\.\d+)?/);
   return m?parseFloat(m[0]):null;
 }
+// Cached name -> customer map. This used to be a customers.find() linear scan,
+// which the Orders page calls many times per render (route sequencing + mileage,
+// per driver group) — O(customers) × many calls made the search re-render lag
+// as the customer list grew. Rebuilt only when the customer list changes.
+var _custByNameCache={key:'',map:null};
 function _findQbCustomerMatch(name){
   if(!name) return null;
-  var nameLower=name.trim().toLowerCase();
-  return customers.find(function(c){ return c.qbId && (c.name||'').trim().toLowerCase()===nameLower; })||null;
+  var key=customers.length+'|'+((customers[0]&&customers[0].qbId)||'');
+  if(_custByNameCache.key!==key || !_custByNameCache.map){
+    var m={};
+    for(var i=0;i<customers.length;i++){ var c=customers[i]; if(c&&c.qbId&&c.name){ var k=c.name.trim().toLowerCase(); if(!m[k]) m[k]=c; } }
+    _custByNameCache={key:key,map:m};
+  }
+  return _custByNameCache.map[name.trim().toLowerCase()]||null;
 }
 // Auto-computed, cached mileage label for a driver's day — replaces the
 // old click-to-estimate button so this just shows up in the row on its

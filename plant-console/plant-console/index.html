@@ -4709,10 +4709,11 @@ async function matchOrdersWithQuickBooks(){
   safeSetLocalJSON('pc_coll_all_invoices',(_collAllInvoicesCache));
   _ino.rows=freshInvoices; _ino.pulledAt=Date.now(); // the Orders tab's "invoices without an order" box
   var invoices=freshInvoices.map(function(inv){
-    return {DocNumber:inv.DocNumber||'',CustomerRef:inv.CustomerRef,TxnDate:(inv.TxnDate||'').slice(0,10)};
+    return {DocNumber:inv.DocNumber||'',CustomerRef:inv.CustomerRef,TxnDate:(inv.TxnDate||'').slice(0,10),_full:inv};
   });
   if(btn) btn.textContent='Matching…';
   var matchedCount=0;
+  var lotsAssigned=0;
   var diagnostics=[]; // one entry per UNMATCHED order, explaining why
   for(var i=0;i<toCheck.length;i++){
     var o=toCheck[i];
@@ -4744,7 +4745,14 @@ async function matchOrdersWithQuickBooks(){
         shipped:true, invoiceDocNumber:match.DocNumber||'', invoiceDate:match.TxnDate||''
       };
       var saved=await saveOrder(fullOrder);
-      if(saved) matchedCount++;
+      if(saved){
+        matchedCount++;
+        // Now that this order is tied to a specific invoice, push each line's
+        // lot straight onto that invoice's shipment transactions so it deducts
+        // from the exact lot — no reliance on display-time invoice-number
+        // matching (which was silently dropping these into "Unknown lot #").
+        try{ lotsAssigned+=await _assignOrderLotsToInvoice(o, match._full); }catch(e){}
+      }
     } else {
       // Diagnose WHY this one didn't match: is there an invoice for this
       // customer at all in the cache (regardless of date), or none
@@ -4763,13 +4771,29 @@ async function matchOrdersWithQuickBooks(){
     }
     if(btn) btn.textContent='Matching… ('+(i+1)+'/'+toCheck.length+')';
   }
+  // Backfill: already-shipped orders that carry lots but whose shipment lines
+  // never received them (the old display-time match missed). We have the fresh
+  // invoices in hand, so write the lots straight onto the right transactions by
+  // the invoice's QB Id — this is what retroactively pulls those lines out of
+  // "Unknown lot #". Only touches orders whose invoice is in this fetch window.
+  if(btn) btn.textContent='Applying lots…';
+  try{
+    var invByNum={}; freshInvoices.forEach(function(iv){ invByNum[_normInvNum(iv.DocNumber)]=iv; });
+    for(var bi=0; bi<orders.length; bi++){
+      var so=orders[bi];
+      if(!so.shipped || !so.invoiceDocNumber) continue;
+      if(!_orderLinesOf(so).some(function(l){ return l && l.lot; })) continue;
+      var full=invByNum[_normInvNum(so.invoiceDocNumber)];
+      if(full){ try{ lotsAssigned+=await _assignOrderLotsToInvoice(so, full); }catch(e){} }
+    }
+  }catch(e){}
   if(btn) btn.textContent='Checking for shortages…';
   var rescan={fixed:0,failed:0};
   try{ rescan=await _runShortageRescan(); }catch(e){ console.error('Shortage rescan failed:',e); }
   if(btn){ btn.disabled=false; btn.textContent='Match with QuickBooks'; }
   _renderShippedOrdersSummary();
   _renderOrdersWeekSummary();
-  var msg='Matched '+matchedCount+' of '+toCheck.length+' unshipped order'+(toCheck.length!==1?'s':'')+' to a QuickBooks invoice ('+invoices.length+' invoice'+(invoices.length!==1?'s':'')+' fetched fresh, dated '+fromDate+' onward).';
+  var msg='Matched '+matchedCount+' of '+toCheck.length+' unshipped order'+(toCheck.length!==1?'s':'')+' to a QuickBooks invoice ('+invoices.length+' invoice'+(invoices.length!==1?'s':'')+' fetched fresh, dated '+fromDate+' onward).'+(lotsAssigned?' Auto-assigned '+lotsAssigned+' lot #'+(lotsAssigned!==1?'s':'')+' to the matched shipments.':'');
   if(rescan.fixed||rescan.failed){
     msg+='\n\n'+rescan.fixed+' shortage'+(rescan.fixed!==1?'s':'')+' (0 count) rescheduled to the next day.'+(rescan.failed?' '+rescan.failed+' could not be processed — check your connection and try again.':'');
   }
@@ -21867,6 +21891,55 @@ function _plainProductName(n){ n=String(n||'').trim().toUpperCase(); return n.in
 // shipped order's lot actually attach to its QuickBooks shipment line — a
 // hidden character here was silently dropping whole orders into "Unknown lot #".
 function _normInvNum(s){ s=String(s==null?'':s).replace(/[^0-9A-Za-z]/g,'').toUpperCase(); var d=s.replace(/^[A-Z]+/,''); return d||s; }
+// Normalized product key for matching an order line's product against a
+// QuickBooks invoice line's item (strip category prefix, then all spacing/
+// punctuation, so "Gyro Chicken 50 LB" and "GYRO:Gyro Chicken 50LB" match).
+function _prodKey(name){ return _plainProductName(name).replace(/[^0-9A-Z]/g,''); }
+// Write the lots a user entered on an order directly onto its QuickBooks
+// invoice's shipment transaction lines, at the moment the order is matched to
+// that invoice — when we know the EXACT invoice by its stable QB Id, with no
+// fuzzy guessing. The synced transaction id is deterministic
+// (qb_Invoice_<invoiceId>_<lineIndex>), so we can target the precise line even
+// if it hasn't synced yet; the lot lands in txnLots, which the lot math reads
+// first, so it always deducts from the right lot. Returns how many lines got a
+// lot written.
+async function _assignOrderLotsToInvoice(order, inv){
+  if(!order || !inv || inv.Id==null || !Array.isArray(inv.Line)) return 0;
+  var pending=[];
+  _orderLinesOf(order).forEach(function(l){
+    if(!l||!l.lot) return;
+    var it=(typeof _itemByNameFast==='function')?_itemByNameFast(l.product):null;
+    pending.push({lot:String(l.lot).trim(), itemId:it?it.id:null, key:_prodKey(l.product), count:_parseQtyNumber(l.finalCount||l.quantity), used:false});
+  });
+  if(!pending.length) return 0;
+  var qbIdToItem={}; for(var k=0;k<items.length;k++){ var itx=items[k]; if(itx&&itx.qbId!=null) qbIdToItem[String(itx.qbId)]=itx; }
+  var wrote=0;
+  for(var li=0; li<inv.Line.length; li++){
+    var line=inv.Line[li], d=line&&line.SalesItemLineDetail;
+    if(!d||!d.ItemRef) continue;
+    var localItem=qbIdToItem[String(d.ItemRef.value||'')]||null;
+    var lineItemId=localItem?localItem.id:null;
+    var lineKey=_prodKey((d.ItemRef&&d.ItemRef.name)||(localItem&&localItem.name)||'');
+    var qty=Math.abs(Number(d.Qty||0));
+    var pick=-1, pickScore=1e18;
+    for(var pi=0; pi<pending.length; pi++){ var pc=pending[pi]; if(pc.used) continue;
+      var sameItem=!!(lineItemId&&pc.itemId&&pc.itemId===lineItemId);
+      var sameName=!!(lineKey&&pc.key&&lineKey===pc.key);
+      if(!sameItem&&!sameName) continue;
+      var score=(sameItem?0:1e6)+Math.abs((pc.count||0)-qty);
+      if(score<pickScore){ pickScore=score; pick=pi; }
+    }
+    if(pick<0) continue;
+    var txnId='qb_Invoice_'+inv.Id+'_'+li;
+    var cur=txnLots[txnId];
+    // Idempotent: if this line already carries exactly this lot, skip the write
+    // (so re-running Match doesn't re-POST everything every time).
+    if(cur && Array.isArray(cur.lots) && cur.lots.length===1 && String((cur.lots[0]||{}).lot||'').trim()===pending[pick].lot){ pending[pick].used=true; continue; }
+    try{ await _postTxnLots(txnId, [{lot:pending[pick].lot, qty:(qty||pending[pick].count||0)}]); wrote++; pending[pick].used=true; }catch(e){}
+  }
+  if(wrote){ try{ _lotCache.key=''; }catch(e){} }
+  return wrote;
+}
 function _lotShipments(it){
   var out=[], name=_plainProductName(it.name);
   (orders||[]).forEach(function(o){ _orderLinesOf(o).forEach(function(l){

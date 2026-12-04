@@ -20445,6 +20445,53 @@ function openTxnForLots(id){
 }
 window.openTxnForLots=openTxnForLots;
 
+// Focused "Edit lot #" popup for ONE document (Dec 2026). Shows only that
+// invoice/bill's GYRO/SUJUK lines with a lot box each — no other transactions,
+// no navigating to the big list. It edits ONLY the lot # (stored separately in
+// txnLots), never the document's lines, so it can never duplicate the bill the
+// way the old edit modal did. Received-before-shipped is enforced on save.
+function openInvoiceLotEditor(docId){
+  var all=transactions.filter(function(t){ return t.docId===docId; });
+  var lines=all.filter(_lotTrackedTxn);
+  if(!lines.length){ notify('This bill has no GYRO/SUJUK lines, so there’s no lot # to assign.'); return; }
+  var first=all[0]||lines[0];
+  var vals=lines.map(function(t){ var e=_effectiveTxnLots(t); return (e&&!e.unassigned&&e.lots&&e.lots.length===1)?e.lots[0].lot:''; });
+  var old=document.getElementById('invLotModal'); if(old) old.remove();
+  var bg=document.createElement('div'); bg.id='invLotModal';
+  bg.style.cssText='position:fixed;inset:0;z-index:1600;background:rgba(0,0,0,.35);display:flex;align-items:center;justify-content:center;padding:16px';
+  bg.onclick=function(ev){ if(ev.target===bg) bg.remove(); };
+  function rowHtml(t,i){
+    var it=_txnItem(t), nm=_plainProductName(it?it.name:(t.lineDesc||t.desc||'—'));
+    var opts=_lotSuggestionsTxn(t).filter(function(o){ return o.v!=='Unassigned'; });
+    var dl='invlot_dl_'+i;
+    return '<div style="display:flex;align-items:center;gap:10px;margin-bottom:8px">'
+      +'<div style="flex:1;font-size:13px">'+esc(nm)+' <span style="color:var(--muted);font-family:var(--mono);font-size:11.5px">'+fmtNum2(Math.abs(Number(t.qty)||0))+' lbs</span></div>'
+      +'<input list="'+dl+'" data-i="'+i+'" value="'+esc(vals[i])+'" placeholder="Lot #" autocomplete="off" style="width:160px;height:32px;border:1px solid var(--line);border-radius:8px;padding:0 10px;font:inherit;font-family:var(--mono)">'
+      +'<datalist id="'+dl+'">'+opts.map(function(o){ return '<option value="'+esc(o.v)+'">'+esc((o.label.split('·')[1]||'').trim())+'</option>'; }).join('')+'</datalist>'
+      +'</div>';
+  }
+  bg.innerHTML='<div role="dialog" aria-label="Edit lot numbers" style="background:var(--panel);border-radius:12px;max-width:540px;width:100%;padding:18px 20px;box-shadow:0 20px 60px rgba(0,0,0,.25)">'
+    +'<div style="font-weight:700;font-size:16px">Edit lot #</div>'
+    +'<div style="font-size:12.5px;color:var(--muted);margin:4px 0 14px">'+esc(first.num||'')+(first.date?' · '+esc(first.date):'')+(first.account?' · '+esc(first.account):'')+' — pick a received lot for each line. Only lots received on or before this date are offered. Leave blank to clear.</div>'
+    +lines.map(rowHtml).join('')
+    +'<div id="invLotErr" style="min-height:18px;font-size:12.5px;margin-top:6px;color:#c0392b"></div>'
+    +'<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px"><button type="button" class="btn btn-sm" id="ilCancel">Cancel</button><button type="button" class="btn btn-sm btn-primary" id="ilSave">Save</button></div>'
+    +'</div>';
+  document.body.appendChild(bg);
+  bg.querySelectorAll('input[data-i]').forEach(function(inp){ inp.oninput=function(){ vals[Number(inp.getAttribute('data-i'))]=inp.value; }; });
+  bg.querySelector('#ilCancel').onclick=function(){ bg.remove(); };
+  bg.querySelector('#ilSave').onclick=async function(){
+    var errEl=bg.querySelector('#invLotErr'); errEl.textContent='';
+    for(var i=0;i<lines.length;i++){ var v=String(vals[i]||'').trim(); if(!v) continue; var er=_lotAssignError(lines[i], v); if(er){ errEl.textContent=er; return; } }
+    var btn=bg.querySelector('#ilSave'); btn.disabled=true;
+    try{
+      for(var j=0;j<lines.length;j++){ var vv=String(vals[j]||'').trim(); await _postTxnLots(lines[j].id, vv?[{lot:vv}]:[]); }
+      bg.remove(); notify('Lot # saved.',{kind:'success'}); try{ renderTxnTable(); }catch(e){}
+    }catch(e){ btn.disabled=false; errEl.textContent=e.message||'Could not save.'; }
+  };
+}
+window.openInvoiceLotEditor=openInvoiceLotEditor;
+
 function toggleItemMenu(e,itemId){
   e.stopPropagation();
   closeAllTxnMenus();
@@ -20822,7 +20869,12 @@ function openEditDoc(docId){
   // record lives in QuickBooks and syncs back on its own; lot #s are assigned
   // from the expanded row, not from this edit modal. So refuse here.
   if(lines.some(function(t){return t.qbDoc;})){
-    notify('This bill came from QuickBooks, so it can’t be edited here — editing it would create duplicate lines. Make the change in QuickBooks and it syncs back automatically.\n\nTo assign a lot #, just click the row to expand it.');
+    // The lines can't be edited here (that duplicated the bill). But editing
+    // just the lot # is safe — lots live in a separate store and never touch
+    // the lines — so for a QuickBooks bill with GYRO/SUJUK lines, open the
+    // focused "Edit lot #" popup for THIS bill only, instead of a dead end.
+    if(lines.some(_lotTrackedTxn)){ openInvoiceLotEditor(docId); return; }
+    notify('This bill came from QuickBooks, so it can’t be edited here — editing it would create duplicate lines. Make the change in QuickBooks and it syncs back automatically.');
     return;
   }
   editingDocId=docId;

@@ -21860,6 +21860,13 @@ function _itemShippedLotsHtml(it){
     +(sum.length>4?'<button type="button" onclick="event.stopPropagation();openItemLots(\''+esc(it.id)+'\')" style="border:0;background:none;color:var(--cold);font-weight:700;font-size:11.5px;cursor:pointer;padding:0">+'+(sum.length-4)+' more</button>':'')+'</div>';
 }
 function _plainProductName(n){ n=String(n||'').trim().toUpperCase(); return n.indexOf(':')>=0?n.slice(n.lastIndexOf(':')+1).trim():n; }
+// Normalize an invoice number so the order side ("73819", maybe with a stray
+// space, "#", or "INV-" prefix, or a non-breaking space pasted from QuickBooks)
+// and the transaction side ("INV-73819") reduce to the same key. Strips every
+// non-alphanumeric character, then a leading letter prefix. This is what lets a
+// shipped order's lot actually attach to its QuickBooks shipment line — a
+// hidden character here was silently dropping whole orders into "Unknown lot #".
+function _normInvNum(s){ s=String(s==null?'':s).replace(/[^0-9A-Za-z]/g,'').toUpperCase(); var d=s.replace(/^[A-Z]+/,''); return d||s; }
 function _lotShipments(it){
   var out=[], name=_plainProductName(it.name);
   (orders||[]).forEach(function(o){ _orderLinesOf(o).forEach(function(l){
@@ -22508,11 +22515,11 @@ function _lotCacheFresh(){
   transactions.forEach(function(t){ if(t.type==='adjustment'&&t.itemId&&t.date){ if(!baseline[t.itemId]||t.date>baseline[t.itemId]) baseline[t.itemId]=t.date; } });
   // invoice # → lots entered on the shipped order's lines, per product (in line order)
   var byInv={};
-  (orders||[]).forEach(function(o){ var n=String(o.invoiceDocNumber||'').trim(); if(!n||!o.shipped) return;
+  (orders||[]).forEach(function(o){ var n=_normInvNum(o.invoiceDocNumber); if(!n||!o.shipped) return;
     _orderLinesOf(o).forEach(function(l){ if(!l.lot) return; var k=n+'|'+_plainProductName(l.product); (byInv[k]=byInv[k]||[]).push({lot:l.lot,count:_parseQtyNumber(l.finalCount||l.quantity)}); }); });
   var orderLot={};
   var lineGroups={};
-  transactions.forEach(function(t){ if((t.qbDocType==='Invoice'||t.qbDocType==='SalesReceipt')&&_lotTrackedTxn(t)){ var inv=String(t.num||'').replace(/^[A-Z]+-/,''); var it=_txnItem(t); var k=inv+'|'+_plainProductName(it&&it.name); (lineGroups[k]=lineGroups[k]||[]).push(t); } });
+  transactions.forEach(function(t){ if((t.qbDocType==='Invoice'||t.qbDocType==='SalesReceipt')&&_lotTrackedTxn(t)){ var inv=_normInvNum(t.num); var it=_txnItem(t); var k=inv+'|'+_plainProductName(it&&it.name); (lineGroups[k]=lineGroups[k]||[]).push(t); } });
   Object.keys(lineGroups).forEach(function(k){
     var cands=(byInv[k]||[]).slice(); if(!cands.length) return;
     lineGroups[k].forEach(function(t){

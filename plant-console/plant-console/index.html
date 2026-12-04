@@ -1482,7 +1482,15 @@ window.addEventListener('hashchange',_onRouteChange);
 var _localQuotaFailed={};
 // Same as safeSetLocal but takes the object itself and skips the (often
 // multi-MB) JSON.stringify entirely for keys that already didn't fit.
+// Stores too big to ever fit the browser's ~5–10 MB localStorage budget are
+// never cached locally: the transactions blob alone is 22 MB+, so the old code
+// ran a 22 MB JSON.stringify on every load/save only to have setItem throw
+// QuotaExceededError — a pure main-thread stall (and console spam) for nothing.
+// These are server-authoritative and re-pulled fresh anyway, so skipping the
+// local cache costs nothing but the (already-failing) offline snapshot.
+var _SKIP_LOCAL_CACHE={pc_transactions:1};
 function safeSetLocalJSON(key,obj){
+  if(_SKIP_LOCAL_CACHE[key]) return;
   if(_localQuotaFailed&&_localQuotaFailed[key]) return;
   safeSetLocal(key,JSON.stringify(obj));
 }
@@ -6384,6 +6392,17 @@ function _weekDriverMileageSummaryHtml(weekOrders){
     +rows
   +'</div>';
 }
+// Opening the Orders tab with a cold mileage cache fires a route-miles fetch
+// for every driver-day group (often 100+, across two route caches). Each
+// completion used to call a full _renderOrdersWeekSummary(), so the whole list
+// re-rendered 100-200+ times as the fetches landed — seconds of a saturated
+// main thread, i.e. the "Page Unresponsive" freeze. This throttles those
+// completion-driven re-renders to at most one every 400ms.
+var _ordersRouteRerenderTimer=null;
+function _scheduleOrdersRouteRerender(){
+  if(_ordersRouteRerenderTimer) return;
+  _ordersRouteRerenderTimer=setTimeout(function(){ _ordersRouteRerenderTimer=null; try{ _renderOrdersWeekSummary(); }catch(e){} },400);
+}
 function _fetchRouteMilesForCache(key,addresses){
   fetch('/api/data/driver-route-miles',{
     method:'POST',
@@ -6404,10 +6423,10 @@ function _fetchRouteMilesForCache(key,addresses){
       // right there per-address.
       _routeMilesCache[key]={state:'ok',miles:result.data.miles,minutes:result.data.minutes,stopDetails:result.data.stopDetails||[],majorRoads:result.data.majorRoads||[],visitOrder:result.data.visitOrder||[]};
     }
-    _renderOrdersWeekSummary();
+    _scheduleOrdersRouteRerender();
   }).catch(function(){
     _routeMilesCache[key]={state:'error',error:'Could not reach the server.'};
-    _renderOrdersWeekSummary();
+    _scheduleOrdersRouteRerender();
   });
 }
 // One shared refresh for both numbers — both caches key on the exact same
@@ -6435,10 +6454,10 @@ function _fetchRegularRouteMilesForCache(key,addresses){
     } else {
       _regularRouteMilesCache[key]={state:'ok',miles:result.data.miles,minutes:result.data.minutes,stopDetails:result.data.stopDetails||[]};
     }
-    _renderOrdersWeekSummary();
+    _scheduleOrdersRouteRerender();
   }).catch(function(){
     _regularRouteMilesCache[key]={state:'error',error:'Could not reach the server.'};
-    _renderOrdersWeekSummary();
+    _scheduleOrdersRouteRerender();
   });
 }
 function _findQbItemMatch(name){

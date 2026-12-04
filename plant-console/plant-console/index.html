@@ -22987,10 +22987,12 @@ function _needLotCount(){
   return n;
 }
 function renderLotMissingPanel(){
+  // Banner removed by request — lots are reconciled from the Items tab's
+  // per-product Unknown-lot breakdown, so this tab-wide "N lines need a lot #"
+  // prompt (and its heavy count) is no longer shown on the Orders page.
   var el=document.getElementById('lotMissingPanel'); if(!el) return;
-  if(!hasPerm('editTxns')&&!hasPerm('viewTxns')){ el.innerHTML=''; return; }
-  var n=_needLotCount();
-  el.innerHTML=n?'<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:13px;padding:8px 12px;border:1px solid #e0c56b;border-left:4px solid #c4512c;border-radius:10px;background:var(--panel)">⚠ <b>'+n+' transaction line'+(n!==1?'s':'')+'</b> need a lot #. <button class="btn btn-sm btn-primary" onclick="goAssignLotsInTransactions(\'\')">Assign in Transactions ›</button></div>':'';
+  el.innerHTML='';
+  return;
 }
 // Transactions: the lot cell on a product line
 function _txnLotCellHtml(t){

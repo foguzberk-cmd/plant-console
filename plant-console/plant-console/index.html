@@ -20814,6 +20814,17 @@ function openEditOpeningDoc(docId){ openEditDoc(docId); }
 function openEditDoc(docId){
   var lines=transactions.filter(function(t){return t.docId===docId;});
   if(!lines.length) return;
+  // QuickBooks-synced documents are READ-ONLY here. Editing one and saving
+  // would rewrite its lines as manual (non-qbDoc) copies: the local copy loses
+  // the qbDoc link, the server's normal save never removes the originals, so
+  // both sets survive and the bill shows every line twice (CONFIRMED live Dec
+  // 2026 — this is exactly what doubled invoice 73873 to 8 lines). The real
+  // record lives in QuickBooks and syncs back on its own; lot #s are assigned
+  // from the expanded row, not from this edit modal. So refuse here.
+  if(lines.some(function(t){return t.qbDoc;})){
+    notify('This bill came from QuickBooks, so it can’t be edited here — editing it would create duplicate lines. Make the change in QuickBooks and it syncs back automatically.\n\nTo assign a lot #, just click the row to expand it.');
+    return;
+  }
   editingDocId=docId;
   editingTxnId=null;
   var first=lines[0];
@@ -21139,6 +21150,17 @@ function saveTxnOrOpening(){
   var time=document.getElementById('t-time').value;
   var notes=document.getElementById('t-desc').value.trim();
   if(!num){document.getElementById('t-num').focus();return;}
+  // Last-line defense against doubled bills: never let a QuickBooks-synced
+  // document be rewritten as manual lines. The open-time guard in openEditDoc
+  // can be reached around by other edit paths (CONFIRMED live Dec 2026 — a
+  // synced invoice was still editable and saving it re-duplicated it), so the
+  // SAVE itself refuses any document that still has qbDoc lines. QuickBooks is
+  // the source of truth for these; changes made there sync back on their own,
+  // and lot #s are assigned from the expanded row, never from this modal.
+  if(editingDocId && transactions.some(function(t){return t.docId===editingDocId && t.qbDoc;})){
+    notify('This bill came from QuickBooks, so it can’t be edited here — editing it would create duplicate lines. Make the change in QuickBooks and it syncs back automatically.\n\nTo assign a lot #, just click the row to expand it.');
+    return;
+  }
   var docId=editingDocId||('doc_'+Date.now());
   // Preserve original creation-time ordering when editing an existing bill.
   // CreateTime is set once and must survive edits.

@@ -3522,22 +3522,26 @@ self.addEventListener('fetch',e=>{
   // customers-delete below for that, only run after the person reviews
   // the list this returns.
   // ===== Clean up stale / duplicate synced transaction lines =====
-  // When a QuickBooks document was synced at a moment QuickBooks returned MORE
-  // lines than it currently has — an invoice later edited down, or a one-time
-  // line doubling — the extra Plant Console transactions have a line-index
-  // suffix (qb_Invoice_<id>_<index>) past that document's CURRENT Line array.
-  // They show up as duplicate rows. Because the document hasn't changed in
-  // QuickBooks since, the incremental sync never re-fetches it to clear them,
-  // and with no full-sync button there's no way to force it from the UI.
-  //
-  // This endpoint clears them: an admin visits it in the browser while logged
-  // in (same as /api/qb/test). It re-reads each affected document from
-  // QuickBooks and drops only Plant Console lines whose index is >= QuickBooks'
-  // current line count — so it can NEVER remove a line QuickBooks still has.
-  //   /api/data/clean-stale-txn-lines                 -> scan every document that
-  //                                                      has a repeated line and trim it
-  //   /api/data/clean-stale-txn-lines?docNumber=73873 -> fix just that one invoice
-  //   /api/data/clean-stale-txn-lines?docId=Invoice_123 -> fix by internal doc id
+  // A synced line's id is qb_<Type>_<internalDocId>_<lineIndex>. Two things
+  // leave duplicate rows behind that normal syncing never clears (and there's
+  // no full-sync button to force it):
+  //   1) A document synced when QuickBooks returned MORE lines than it has now
+  //      (an invoice edited down, or a one-time line doubling) keeps the extra
+  //      lines, whose index is past the document's CURRENT Line array.
+  //   2) A document deleted and recreated in QuickBooks keeps the SAME number
+  //      but gets a NEW internal id — so Plant Console ends up holding two
+  //      copies, the old internal id's lines plus the new one's. That old
+  //      internal id no longer exists in QuickBooks at all.
+  // An admin visits this in the browser while logged in (same as /api/qb/test):
+  //   ?inspect=73873   -> READ-ONLY: dump the raw rows for that number so we can
+  //                       see exactly what's duplicated. Changes nothing.
+  //   ?docNumber=73873 -> clean just that number
+  //   ?docId=Invoice_123 -> clean by internal doc id
+  //   (no parameter)   -> scan every document that looks duplicated and clean it
+  // It only ever REMOVES a line when QuickBooks's own current copy of that
+  // document doesn't have it (index beyond the current line count), or when
+  // QuickBooks reports the whole document no longer exists. It can never drop a
+  // line QuickBooks still has.
   if (url === '/api/data/clean-stale-txn-lines' && req.method === 'GET') {
     if (!requireAdmin(req, res)) return;
     try {
@@ -3547,34 +3551,55 @@ self.addEventListener('fetch',e=>{
       // Trailing line index from a synced id, whatever the suffix scheme:
       // qb_Invoice_123_4 -> 4, _acctline5 -> 5, _disc6 -> 6.
       const lineIdxOf = id => { const m = typeof id === 'string' ? id.match(/_(?:acctline|disc)?(\d+)$/) : null; return m ? Number(m[1]) : null; };
+      const docNumOf = num => String(num || '').replace(/^[A-Za-z]+-/, '');
       // Group qbDoc transactions by docId (e.g. "Invoice_123").
       const groups = new Map();
       transactions.forEach(t => { if (t && t.qbDoc && t.docId) { if (!groups.has(t.docId)) groups.set(t.docId, []); groups.get(t.docId).push(t); } });
+
+      // ?inspect=<docNumber> — read-only dump, so we can see the real structure.
+      const inspect = (queryParams.inspect || '').trim();
+      if (inspect) {
+        const rows = [];
+        for (const [, rs] of groups) for (const r of rs) {
+          if (docNumOf(r.num) === inspect) rows.push({ id: r.id, docId: r.docId, qbDocType: r.qbDocType, itemId: r.itemId, qty: r.qty, lineAmount: r.lineAmount, date: r.date, num: r.num });
+        }
+        const distinctDocIds = Array.from(new Set(rows.map(r => r.docId)));
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache, no-store, must-revalidate', 'Pragma': 'no-cache' });
+        res.end(JSON.stringify({ inspect, totalRows: rows.length, distinctDocIds, rows }, null, 2));
+        return;
+      }
+
+      // internal-doc-id -> its document number, and number(+type) -> set of ids,
+      // so we can spot a number that's spread across more than one internal id.
+      const sharedKey = new Map(); // "<entity>|<docNumber>" -> Set(docId)
+      for (const [docId, rows] of groups) {
+        const entity = docId.slice(0, docId.indexOf('_'));
+        const k = entity + '|' + docNumOf(rows[0] && rows[0].num);
+        if (!sharedKey.has(k)) sharedKey.set(k, new Set());
+        sharedKey.get(k).add(docId);
+      }
+
       const wantDocNumber = (queryParams.docNumber || '').trim();
       const wantDocId = (queryParams.docId || '').trim();
       let targets = [];
       if (wantDocId) {
         targets = groups.has(wantDocId) ? [wantDocId] : [];
       } else if (wantDocNumber) {
-        // num is "<prefix>-<DocNumber>" — match the document number at the end.
         for (const [docId, rows] of groups) {
-          if (rows.some(r => String(r.num || '').replace(/^[A-Za-z]+-/, '') === wantDocNumber)) targets.push(docId);
+          if (docNumOf(rows[0] && rows[0].num) === wantDocNumber) targets.push(docId);
         }
       } else {
-        // No parameter: only check documents that actually have a repeated line
-        // signature (same item + qty + amount more than once), so we don't
-        // re-fetch every document in the company from QuickBooks.
         for (const [docId, rows] of groups) {
-          const seen = new Set();
-          let dup = false;
-          for (const r of rows) {
-            const sig = (r.itemId || '') + '|' + (r.qty || 0) + '|' + (r.lineAmount || 0);
-            if (seen.has(sig)) { dup = true; break; }
-            seen.add(sig);
-          }
-          if (dup) targets.push(docId);
+          // (a) a line signature (item+qty+amount) repeats inside this document
+          const seen = new Set(); let dup = false;
+          for (const r of rows) { const sig = (r.itemId || '') + '|' + (r.qty || 0) + '|' + (r.lineAmount || 0); if (seen.has(sig)) { dup = true; break; } seen.add(sig); }
+          // (b) this number exists under more than one internal id (delete+recreate)
+          const entity = docId.slice(0, docId.indexOf('_'));
+          const shared = (sharedKey.get(entity + '|' + docNumOf(rows[0] && rows[0].num)) || new Set()).size > 1;
+          if (dup || shared) targets.push(docId);
         }
       }
+
       const removedIds = new Set();
       const report = [];
       const errors = [];
@@ -3582,17 +3607,23 @@ self.addEventListener('fetch',e=>{
         const us = docId.indexOf('_');
         const entity = docId.slice(0, us);
         const qbId = docId.slice(us + 1);
+        const rows = groups.get(docId) || [];
         let doc;
         try { doc = await fetchQBEntityById(entity, qbId); }
         catch (e) { errors.push({ docId, error: e.message }); continue; }
-        if (!doc) { errors.push({ docId, error: 'not found in QuickBooks' }); continue; }
+        if (!doc) {
+          // QuickBooks has no such document under this internal id — deleted, or
+          // recreated under a new id with the same number. Every line is stale.
+          rows.forEach(r => removedIds.add(r.id));
+          report.push({ docId, docNumber: docNumOf(rows[0] && rows[0].num), qbLineCount: 0, pcLines: rows.length, removed: rows.length, reason: 'not in QuickBooks (deleted or recreated)' });
+          continue;
+        }
         const lineCount = Array.isArray(doc.Line) ? doc.Line.length : 0;
         if (!lineCount) { errors.push({ docId, error: 'QuickBooks returned no lines (skipped for safety)' }); continue; }
-        const rows = groups.get(docId) || [];
         const stale = rows.filter(r => { const idx = lineIdxOf(r.id); return idx !== null && idx >= lineCount; });
         if (stale.length) {
           stale.forEach(r => removedIds.add(r.id));
-          report.push({ docId, docNumber: String((rows[0] && rows[0].num) || '').replace(/^[A-Za-z]+-/, ''), qbLineCount: lineCount, pcLines: rows.length, removed: stale.length, removedIds: stale.map(r => r.id) });
+          report.push({ docId, docNumber: docNumOf(rows[0] && rows[0].num), qbLineCount: lineCount, pcLines: rows.length, removed: stale.length, removedIds: stale.map(r => r.id) });
         }
       }
       if (removedIds.size) {

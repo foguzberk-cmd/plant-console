@@ -21865,16 +21865,17 @@ function _gyroItemByName(name){
   if(!it && n.indexOf(':')>=0 && /^\s*(gyro|sujuk|sucuk)\s*:/i.test(n)){ return {id:'',name:n.slice(n.lastIndexOf(':')+1).trim(),groupName:n.split(':')[0]}; }
   return _isGyroItem(it)?it:null;
 }
-// Lot tracking covers ALL real products (Nov 2026): any inventory / non-
-// inventory product, excluding Services, Categories, and the synthetic
-// account/discount lines (ids beginning "__"). _isGyroItem is kept for the
-// GYRO/SUJUK-only label sizes and the mandatory-lot rule; _lotTrackedItem is
-// the broader "does this product get a lot?" test.
+// Lot tracking is for GYRO and SUJUK products ONLY (Dec 2026, by request):
+// those are the only categories that require a lot #. Everything else — beef,
+// chicken, lamb, etc. — never needs a lot and is never flagged "needs lot #".
+// (This used to cover all products; reverted to GYRO/SUJUK only.) Services,
+// Categories and the synthetic account/discount lines (ids beginning "__")
+// are excluded too, though _isGyroItem already excludes them by category.
 function _lotTrackedItem(it){
   if(!it) return false;
   if(typeof it.id==='string' && it.id.indexOf('__')===0) return false;
   if(it.type==='Category'||it.type==='Service') return false;
-  return true;
+  return _isGyroItem(it); // GYRO / SUJUK only
 }
 // Name -> any product item (general form of _gyroItemByName).
 function _lotItemByName(name){

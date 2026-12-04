@@ -20211,7 +20211,10 @@ function renderTxnTable(){
   var _mc=document.getElementById('txnMissingCount'); if(_mc){ var _mn=transactions.filter(_txnNeedsLotView).length; _mc.textContent=_mn?'('+_mn+')':''; }
   var _mo=document.getElementById('txnMissingLot'); if(_mo) _mo.checked=_txnMissingOnly;
   var filtered=transactions.filter(function(t){
-    if(_txnMissingOnly && !_txnNeedsLotView(t)) return false;
+    // Missing-lot view: show only lines a lot can actually be picked for now
+    // (received-before-shipped rule) — a shipment with no received lot yet is
+    // hidden because there's nothing to assign to it.
+    if(_txnMissingOnly && (!_txnNeedsLotView(t) || !_txnCanPickLot(t))) return false;
     // Product-scoped assign flow: only this exact item's movements, so the
     // list isn't padded with documents that merely contain a similarly named
     // (often deleted) product variant.
@@ -20240,7 +20243,7 @@ function renderTxnTable(){
     if(_txnUnlottedAll){
       var _unLines=filtered.filter(_txnUnlotted);
       var _unNet=_unLines.reduce(function(s,t){ return s+_txnSigned(t); },0);
-      _un.textContent=_unLines.length?('· showing all unlotted movements (incl. before the last count) — net '+fmtNum2(_unNet)+' lbs across '+_unLines.length+' line'+(_unLines.length!==1?'s':'')+' left to assign'):'· all unlotted movements now have a lot ✓';
+      _un.textContent=_unLines.length?('· showing only lines you can assign a lot to now (a received lot exists on/before their date) — net '+fmtNum2(_unNet)+' lbs across '+_unLines.length+' line'+(_unLines.length!==1?'s':'')):'· nothing to assign right now — receive the lot first, then its shipments can be assigned ✓';
     } else { _un.textContent=''; }
   }
 
@@ -22717,6 +22720,17 @@ function _txnNeedsLot(t){
 // Used only when reconciling one product from the Items tab's Unknown-lot link,
 // so the whole gap can be assigned to lots and driven to zero.
 function _txnUnlotted(t){ return _lotTrackedTxn(t) && !_effectiveTxnLots(t); }
+// "Available to pick a lot # now" (Dec 2026). An unlotted lot-tracked line that
+// can actually be assigned under the received-before-shipped rule: a receiving
+// (incoming) line can always create/type its lot, but a shipment can only be
+// given a lot that was received on or before its date — so a shipment with no
+// such lot yet is NOT shown in the Missing-lot view (there's nothing to pick
+// until that lot is received).
+function _txnCanPickLot(t){
+  if(!_txnUnlotted(t)) return false;
+  if(_txnSigned(t)>0) return true;        // incoming: the lot is created here
+  return _lotSuggestionsTxn(t).length>1;  // shipment: a received lot ≤ its date exists
+}
 // When true, the Transactions "Missing lot #" view shows every unlotted line
 // (via _txnUnlotted) instead of only the recently-flagged ones (_txnNeedsLot).
 // Turned on only by goAssignLotsInTransactions(name,{all:true}); any manual use

@@ -3569,6 +3569,48 @@ self.addEventListener('fetch',e=>{
         return;
       }
 
+      // ?dedupe=editcopies — remove stale NON-QuickBooks copies of QuickBooks
+      // documents (the actual cause of the doubled invoices). Editing a synced
+      // bill in the document modal used to rewrite its lines as manual
+      // (txn_...) rows with the SAME docId but qbDoc:false; the QuickBooks sync
+      // then re-added the real lines, so the bill showed every line twice. A
+      // non-qbDoc row whose docId ALSO carries qbDoc rows is always one of
+      // those stale copies — a genuine manual document never shares a docId
+      // with QuickBooks lines (manual docIds look like doc_..., QuickBooks ones
+      // like Invoice_... / Bill_...). This keeps every real QuickBooks line and
+      // every real manual document untouched; it only drops the stale copies.
+      // Add &dry=1 to preview exactly what WOULD be removed without changing
+      // anything. Runs across the whole dataset in one pass (every affected
+      // document), or scope it to one with &docNumber=73873.
+      const dedupeMode = (queryParams.dedupe || '').trim();
+      if (dedupeMode === 'editcopies') {
+        const dry = (queryParams.dry || '') === '1';
+        const onlyNum = (queryParams.docNumber || '').trim();
+        const byDoc = new Map(); // docId -> { qb: count, non: [txn,...] }
+        transactions.forEach(t => {
+          if (!t || !t.docId) return;
+          if (!byDoc.has(t.docId)) byDoc.set(t.docId, { qb: 0, non: [] });
+          const e = byDoc.get(t.docId);
+          if (t.qbDoc) e.qb++; else e.non.push(t);
+        });
+        const removeIds = new Set();
+        const detail = [];
+        for (const [docId, e] of byDoc) {
+          if (e.qb > 0 && e.non.length) {
+            if (onlyNum && docNumOf(e.non[0].num) !== onlyNum) continue;
+            e.non.forEach(t => removeIds.add(t.id));
+            detail.push({ docId, num: docNumOf(e.non[0].num), qbLines: e.qb, removedNonQbLines: e.non.length, removedIds: e.non.map(t => t.id) });
+          }
+        }
+        if (!dry && removeIds.size) {
+          const kept = transactions.filter(t => !(t && removeIds.has(t.id)));
+          await writeItemsTxnData({ items: itemsTxn.items || [], transactions: kept });
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache, no-store, must-revalidate', 'Pragma': 'no-cache' });
+        res.end(JSON.stringify({ mode: 'editcopies', dryRun: dry, scope: onlyNum || 'all', documentsAffected: detail.length, nonQbLinesFound: removeIds.size, nonQbLinesRemoved: dry ? 0 : removeIds.size, details: detail.slice(0, 500) }, null, 2));
+        return;
+      }
+
       // internal-doc-id -> its document number, and number(+type) -> set of ids,
       // so we can spot a number that's spread across more than one internal id.
       const sharedKey = new Map(); // "<entity>|<docNumber>" -> Set(docId)

@@ -20669,7 +20669,7 @@ function viewLotHistory(itemId, lotKey){
   var it=items.find(function(x){return x.id===itemId;});
   if(!it) return;
   var isUnknown=(String(lotKey)==='__unknown__');
-  _reportReopen=function(){ viewLotHistory(itemId, lotKey); }; _reportBackLabel=isUnknown?'unlotted movements':'lot history';
+  _reportReopen=function(){ viewLotHistory(itemId, lotKey); }; _reportBackLabel='lot history';
   var lotUpper=isUnknown?null:String(lotKey).trim().toUpperCase();
   var recs=[];
   transactions.forEach(function(t){
@@ -20742,7 +20742,7 @@ function toggleLotMenu(e,itemId,lot){
   var menu=document.createElement('div'); menu.className='txn-menu';
   menu.style.cssText='position:fixed;top:'+(rect.bottom+4)+'px;left:'+(rect.left-180)+'px;background:var(--panel);border:1.5px solid var(--line);border-radius:10px;box-shadow:0 8px 30px rgba(0,0,0,.18);z-index:9999;min-width:210px;overflow:hidden';
   menu.innerHTML=''
-    +'<button onclick="viewLotHistory(\''+esc(itemId)+'\',\''+_jsStrEsc(String(lot))+'\')" style="display:flex;align-items:center;gap:10px;width:100%;padding:11px 16px;border:none;background:none;cursor:pointer;font-family:var(--sans);font-size:13px;color:var(--ink);text-align:left"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:15px;height:15px;stroke:var(--cold)"><path d="M12 8v4l3 3M3.05 11a9 9 0 1 1 .5 4"/><path d="M3 4v5h5"/></svg>View '+(isUnknown?'unlotted movements':'lot history')+'</button>'
+    +'<button onclick="viewLotHistory(\''+esc(itemId)+'\',\''+_jsStrEsc(String(lot))+'\')" style="display:flex;align-items:center;gap:10px;width:100%;padding:11px 16px;border:none;background:none;cursor:pointer;font-family:var(--sans);font-size:13px;color:var(--ink);text-align:left"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:15px;height:15px;stroke:var(--cold)"><path d="M12 8v4l3 3M3.05 11a9 9 0 1 1 .5 4"/><path d="M3 4v5h5"/></svg>View lot history</button>'
     +'<button onclick="closeAllTxnMenus();goAssignLotsInTransactions(\''+nameJs+'\',{all:true,itemId:\''+_jsStrEsc(itemId)+'\'})" style="display:flex;align-items:center;gap:10px;width:100%;padding:11px 16px;border:none;border-top:1px solid var(--line);background:none;cursor:pointer;font-family:var(--sans);font-size:13px;color:var(--ink);text-align:left"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:15px;height:15px;stroke:#0f6e40"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>Assign lots in Transactions</button>';
   document.body.appendChild(menu);
 }

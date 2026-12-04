@@ -1488,11 +1488,22 @@ var _localQuotaFailed={};
 // QuotaExceededError — a pure main-thread stall (and console spam) for nothing.
 // These are server-authoritative and re-pulled fresh anyway, so skipping the
 // local cache costs nothing but the (already-failing) offline snapshot.
-var _SKIP_LOCAL_CACHE={pc_transactions:1};
+// The big server-synced arrays are never cached locally: together they blow the
+// browser's ~5 MB localStorage budget, so the old code just failed every write
+// (QuotaExceededError) and also squeezed out the small stores that DO fit. These
+// are re-pulled from the server on load anyway, so skipping them costs nothing.
+var _SKIP_LOCAL_CACHE={pc_transactions:1, pc_orders:1, pc_customers:1};
+// Reclaim space from any stale copies an earlier build managed to write before
+// these were skip-listed, so the small stores stop hitting the quota wall.
+try{ Object.keys(_SKIP_LOCAL_CACHE).forEach(function(k){ try{ localStorage.removeItem(k); }catch(e){} }); }catch(e){}
 function safeSetLocalJSON(key,obj){
   if(_SKIP_LOCAL_CACHE[key]) return;
   if(_localQuotaFailed&&_localQuotaFailed[key]) return;
-  safeSetLocal(key,JSON.stringify(obj));
+  var str; try{ str=JSON.stringify(obj); }catch(e){ return; }
+  // Catch-all: anything approaching the per-origin budget can't be cached and
+  // would only throw — skip it (and remember, so we don't re-stringify it).
+  if(str.length>900*1024){ _localQuotaFailed[key]=true; return; }
+  safeSetLocal(key,str);
 }
 function safeSetLocal(key,value){
   if(_localQuotaFailed&&_localQuotaFailed[key]) return;
@@ -6403,17 +6414,32 @@ function _scheduleOrdersRouteRerender(){
   if(_ordersRouteRerenderTimer) return;
   _ordersRouteRerenderTimer=setTimeout(function(){ _ordersRouteRerenderTimer=null; try{ _renderOrdersWeekSummary(); }catch(e){} },400);
 }
+// Circuit breaker for the route-miles service. Opening the Orders tab fires a
+// request per driver-day group; if the mapping API is down or over its quota
+// (the free Geoapify tier has a daily cap), every one of those 100+ requests
+// fails with a 500. After a few consecutive failures we stop firing new ones
+// for 10 minutes so we don't hammer a broken endpoint (or burn more quota) —
+// the ↻ button on any row forces a retry. Resets on the first success.
+var _routeMilesFail={count:0, until:0};
+function _routeMilesPaused(){ return Date.now() < _routeMilesFail.until; }
+function _routeMilesNoteFail(){ _routeMilesFail.count++; if(_routeMilesFail.count>=3){ _routeMilesFail.until=Date.now()+10*60*1000; } }
+function _routeMilesNoteOk(){ _routeMilesFail={count:0, until:0}; }
 function _fetchRouteMilesForCache(key,addresses){
+  if(_routeMilesPaused()){ _routeMilesCache[key]={state:'error',error:'Route miles paused — the mapping service kept failing. Click ↻ to retry.'}; return; }
   fetch('/api/data/driver-route-miles',{
     method:'POST',
     headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({addresses:addresses})
+    // cacheOk: reuse the server's saved miles for a route it has already
+    // computed instead of making a fresh (quota-costing) mapping-API call.
+    body:JSON.stringify({addresses:addresses,cacheOk:true})
   }).then(function(res){
     return res.json().then(function(data){ return {ok:res.ok,data:data}; });
   }).then(function(result){
     if(!result.ok||!result.data||!result.data.success){
+      _routeMilesNoteFail();
       _routeMilesCache[key]={state:'error',error:(result.data&&result.data.error)||'unknown error'};
     } else {
+      _routeMilesNoteOk();
       // stopDetails carries what EACH stop's address actually resolved to
       // (coordinates + straight-line miles from Leader Meat, or an
       // excluded/error flag) — kept in the cache so clicking the number
@@ -6425,6 +6451,7 @@ function _fetchRouteMilesForCache(key,addresses){
     }
     _scheduleOrdersRouteRerender();
   }).catch(function(){
+    _routeMilesNoteFail();
     _routeMilesCache[key]={state:'error',error:'Could not reach the server.'};
     _scheduleOrdersRouteRerender();
   });
@@ -6433,6 +6460,7 @@ function _fetchRouteMilesForCache(key,addresses){
 // driver+day+address-set string (see _routeMilesKey), so a single key
 // clears both entries and triggers a fresh fetch of each.
 function _refreshBothRouteMiles(key){
+  _routeMilesNoteOk(); // manual retry clears the failure pause so the fetch actually fires
   delete _routeMilesCache[key];
   delete _regularRouteMilesCache[key];
   _renderOrdersWeekSummary();
@@ -6442,20 +6470,24 @@ window._refreshBothRouteMiles=_refreshBothRouteMiles;
 // server calls Google's Directions API instead of Geoapify, and writes
 // into the separate _regularRouteMilesCache.
 function _fetchRegularRouteMilesForCache(key,addresses){
+  if(_routeMilesPaused()){ _regularRouteMilesCache[key]={state:'error',error:'Route miles paused — the mapping service kept failing. Click ↻ to retry.'}; return; }
   fetch('/api/data/driver-route-miles',{
     method:'POST',
     headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({addresses:addresses,mode:'regular'})
+    body:JSON.stringify({addresses:addresses,mode:'regular',cacheOk:true})
   }).then(function(res){
     return res.json().then(function(data){ return {ok:res.ok,data:data}; });
   }).then(function(result){
     if(!result.ok||!result.data||!result.data.success){
+      _routeMilesNoteFail();
       _regularRouteMilesCache[key]={state:'error',error:(result.data&&result.data.error)||'unknown error'};
     } else {
+      _routeMilesNoteOk();
       _regularRouteMilesCache[key]={state:'ok',miles:result.data.miles,minutes:result.data.minutes,stopDetails:result.data.stopDetails||[]};
     }
     _scheduleOrdersRouteRerender();
   }).catch(function(){
+    _routeMilesNoteFail();
     _regularRouteMilesCache[key]={state:'error',error:'Could not reach the server.'};
     _scheduleOrdersRouteRerender();
   });

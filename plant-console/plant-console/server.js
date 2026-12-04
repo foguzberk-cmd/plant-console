@@ -3556,16 +3556,16 @@ self.addEventListener('fetch',e=>{
       const groups = new Map();
       transactions.forEach(t => { if (t && t.qbDoc && t.docId) { if (!groups.has(t.docId)) groups.set(t.docId, []); groups.get(t.docId).push(t); } });
 
-      // ?inspect=<docNumber> — read-only dump, so we can see the real structure.
+      // ?inspect=<docNumber> — READ-ONLY dump of EVERY transaction carrying that
+      // number, QuickBooks-sourced or not, with its qbDoc flag — so we can see
+      // exactly what the duplicate rows are before removing anything.
       const inspect = (queryParams.inspect || '').trim();
       if (inspect) {
-        const rows = [];
-        for (const [, rs] of groups) for (const r of rs) {
-          if (docNumOf(r.num) === inspect) rows.push({ id: r.id, docId: r.docId, qbDocType: r.qbDocType, itemId: r.itemId, qty: r.qty, lineAmount: r.lineAmount, date: r.date, num: r.num });
-        }
+        const rows = transactions.filter(t => t && (docNumOf(t.num) === inspect || t.docId === inspect))
+          .map(t => ({ id: t.id, docId: t.docId, qbDoc: !!t.qbDoc, qbDocType: t.qbDocType || '', type: t.type, itemId: t.itemId, qty: t.qty, lineAmount: t.lineAmount, date: t.date, num: t.num, desc: t.desc }));
         const distinctDocIds = Array.from(new Set(rows.map(r => r.docId)));
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache, no-store, must-revalidate', 'Pragma': 'no-cache' });
-        res.end(JSON.stringify({ inspect, totalRows: rows.length, distinctDocIds, rows }, null, 2));
+        res.end(JSON.stringify({ inspect, totalRows: rows.length, qbDocRows: rows.filter(r => r.qbDoc).length, nonQbDocRows: rows.filter(r => !r.qbDoc).length, distinctDocIds, rows }, null, 2));
         return;
       }
 

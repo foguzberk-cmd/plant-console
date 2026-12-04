@@ -23051,13 +23051,62 @@ function _allSavedLots(){
   out.sort(function(a,b){ return b.localeCompare(a,undefined,{numeric:true}); });
   _allLotsCache={key:key,list:out}; return out;
 }
+// Received lots per product, read from the TRANSACTIONS (Dec 2026). A lot is
+// "received" when it's assigned to an INCOMING line — a receive/production
+// movement (the ones pulled from QuickBooks, where the lot is entered on the
+// Transactions tab). Its received date is that incoming line's date. Built
+// once per data version (transactions + lot assignments), since the shipment
+// pick list asks for it on every line.  itemId -> { LOTKEY: {lot, at} }.
+var _recvLotsCache={key:'',map:null};
+function _receivedLotsIndex(){
+  var key=transactions.length+'|'+_txnLotsVer+'|'+(orders||[]).length;
+  if(_recvLotsCache.key===key && _recvLotsCache.map) return _recvLotsCache.map;
+  var map={};
+  transactions.forEach(function(t){
+    if(!t || !t.itemId || _txnSigned(t)<=0) return; // incoming movements only
+    var ef=_effectiveTxnLots(t); if(!ef || ef.unassigned || !ef.lots) return;
+    var d=String(t.date||'').slice(0,10);
+    var m=map[t.itemId]||(map[t.itemId]={});
+    ef.lots.forEach(function(l){ var k=String(l.lot||'').trim().toUpperCase(); if(!k) return; if(!m[k] || (d && d<m[k].at)) m[k]={lot:l.lot,at:d}; });
+  });
+  _recvLotsCache={key:key,map:map};
+  return map;
+}
+// Earliest received date of a lot for a product (null if never received).
+function _lotReceivedDate(itemId, lot){
+  var m=_receivedLotsIndex()[itemId]; if(!m) return null;
+  var r=m[String(lot||'').trim().toUpperCase()]; return r?(r.at||null):null;
+}
+// Can this lot go on this line? Only SHIPMENT (outgoing) lines are restricted:
+// the lot must have been received on or before the shipment's date. Incoming
+// lines (receiving) are where lots are created, so they're never restricted.
+// '' = OK, otherwise a plain-English reason.
+function _lotAssignError(t, lot){
+  var v=String(lot||'').trim();
+  if(!v || v.toLowerCase()==='unassigned') return '';
+  if(!t || _txnSigned(t)>0) return ''; // incoming = receiving; type the new lot freely
+  var m=_receivedLotsIndex()[t.itemId];
+  // No received lots on record for this product yet — nothing to check against.
+  if(!m || !Object.keys(m).length) return '';
+  var rd=_lotReceivedDate(t.itemId, v);
+  if(!rd) return 'Lot '+v+' hasn’t been received for this product yet. Assign it on its receiving line (the incoming transaction from QuickBooks) first — then it can be shipped.';
+  var ship=String(t.date||'').slice(0,10);
+  if(ship && rd>ship) return 'Lot '+v+' was received on '+rd+', which is after this shipment’s date ('+ship+'). A lot can’t be shipped before it’s received.';
+  return '';
+}
+// Pick list for a line: Unassigned + this product's received lots. On a
+// shipment (outgoing) line, only lots received on or before the shipment date.
+// On an incoming line, all received lots (reference) — and a new lot can be
+// typed to receive it.
 function _lotSuggestionsTxn(t){
-  var it=_txnItem(t), mine={}, list=[{v:'Unassigned',label:'Unassigned — no lot for this line'}];
-  if(it){
-    _lotNetBreakdown(it).rows.forEach(function(r){ mine[String(r.lot).toUpperCase()]=1; list.push({v:r.lot,label:'This product · balance '+fmtNum2(r.net)}); });
-    _lotSuggestions(it).forEach(function(l){ if(!mine[String(l).toUpperCase()]){ mine[String(l).toUpperCase()]=1; list.push({v:l,label:'This product'}); } });
-  }
-  _allSavedLots().forEach(function(l){ if(!mine[String(l).toUpperCase()]) list.push({v:l,label:'Other product'}); });
+  var list=[{v:'Unassigned',label:'Unassigned — no lot for this line'}];
+  var m=_receivedLotsIndex()[t&&t.itemId]||{};
+  var incoming=!!(t && _txnSigned(t)>0);
+  var ship=String(t&&t.date||'').slice(0,10);
+  Object.keys(m).map(function(k){ return m[k]; })
+    .filter(function(r){ return incoming || !ship || !r.at || r.at<=ship; })
+    .sort(function(a,b){ return String(b.at).localeCompare(String(a.at)) || String(b.lot).localeCompare(String(a.lot),undefined,{numeric:true}); })
+    .forEach(function(r){ list.push({v:r.lot,label:'This product · received '+(r.at||'—')}); });
   return list;
 }
 // ===== Order-form Lot # box: restrict to THIS product's in-stock lots + Unknown =====
@@ -23157,6 +23206,11 @@ async function saveTxnLot(txnId,value,inp){
   var v=String(value||'').trim();
   var _e=txnLots[txnId], _now=_e&&_e.unassigned?'Unassigned':(_e&&_e.lots&&_e.lots.length===1?_e.lots[0].lot:'');
   if(String(_now).toLowerCase()===v.toLowerCase() && (v || !_e)) return;
+  // A lot can only be assigned once it's been received, and never before the
+  // shipment's own date (Dec 2026). Reject anything else before saving.
+  var _vt=transactions.find(function(x){ return x.id===txnId; });
+  var _vErr=_lotAssignError(_vt, v);
+  if(_vErr){ notify(_vErr,{kind:'error'}); if(inp){ inp.value=(_now&&_now!=='Unassigned')?_now:''; } var _vm=document.getElementById('txnLotMenu'); if(_vm) _vm.remove(); return; }
   var _m=document.getElementById('txnLotMenu'); if(_m) _m.remove();
   if(inp){ inp.disabled=true; inp.style.borderColor='var(--line)'; }
   try{
@@ -23196,6 +23250,8 @@ function openTxnLotSplit(txnId){
     bg.querySelector('#tlSave').onclick=async function(){
       var clean=rows.filter(function(r){ return String(r.lot||'').trim()||String(r.qty||'').trim(); }).map(function(r){ return {lot:String(r.lot||'').trim(),qty:Number(r.qty)}; });
       if(clean.some(function(r){ return !r.lot; })){ draw('Every quantity needs a lot #.'); return; }
+      var _splitErr=''; for(var _si=0;_si<clean.length;_si++){ _splitErr=_lotAssignError(t, clean[_si].lot); if(_splitErr) break; }
+      if(_splitErr){ draw(_splitErr); return; }
       if(clean.length>1 && Math.abs(clean.reduce(function(a,r){ return a+(r.qty||0); },0)-lineQty)>0.01){ draw('The lots must add up to '+fmtNum2(lineQty)+'.'); return; }
       try{ await _postTxnLots(txnId, clean); bg.remove(); notify('Lots saved.',{kind:'success'}); try{ renderTxnTable(); }catch(e){} }catch(e){ draw(e.message); }
     };
@@ -23229,12 +23285,20 @@ function filterTxnLotMenu(q){
   var sec=function(title,list){ if(!list.length) return ''; return (title?'<div style="padding:6px 10px 2px;font-size:10.5px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.05em">'+esc(title)+'</div>':'')
     +list.map(function(o){ return '<button type="button" role="option" data-v="'+esc(o.v)+'" style="display:flex;justify-content:space-between;gap:8px;width:100%;text-align:left;border:0;background:none;padding:7px 10px;cursor:pointer;font:500 13px var(--sans);color:var(--ink)"><span style="font-family:var(--mono)">'+esc(o.v)+'</span><span style="font-size:11.5px;color:var(--muted)">'+esc(o.note||'')+'</span></button>'; }).join(''); };
   var un=f.filter(function(o){ return o.v==='Unassigned'; }).map(function(o){ return {v:o.v,note:'no lot for this line'}; });
-  var mine=f.filter(function(o){ return /This product/.test(o.label); }).map(function(o){ return {v:o.v,note:(o.label.match(/balance .*/)||[''])[0]}; });
+  var mine=f.filter(function(o){ return /This product/.test(o.label); }).map(function(o){ return {v:o.v,note:(o.label.split('·')[1]||'').trim()}; });
   var other=f.filter(function(o){ return /Other product/.test(o.label); }).map(function(o){ return {v:o.v,note:''}; });
   var typed=String(m._inp.value||'').trim();
   var isNew=typed && !m._opts.some(function(o){ return String(o.v).toLowerCase()===typed.toLowerCase(); });
-  m.innerHTML=(isNew?'<div style="padding:6px 10px;font-size:12px;color:var(--muted)">Press <b>Enter</b> to use new lot <b style="font-family:var(--mono);color:var(--ink)">'+esc(typed)+'</b></div>':'')
-    +(sec('',un)+sec('This product',mine)+sec('Other saved lots',other)||(isNew?'':'<div style="padding:10px;color:var(--muted);font-size:12.5px">No saved lots yet — type one.</div>'));
+  var _ft=transactions.find(function(x){ return x.id===m._txnId; }), _fin=!!(_ft && _txnSigned(_ft)>0);
+  // On an incoming (receiving) line a new lot is CREATED here, so typing one is
+  // fine. On a shipment line the lot must already be received, so a typed lot
+  // that isn't in the received list is flagged (and the save rejects it too).
+  var _newHint=isNew?(_fin
+      ?'<div style="padding:6px 10px;font-size:12px;color:var(--muted)">Press <b>Enter</b> to receive new lot <b style="font-family:var(--mono);color:var(--ink)">'+esc(typed)+'</b></div>'
+      :'<div style="padding:6px 10px;font-size:12px;color:#c4512c">Lot <b style="font-family:var(--mono)">'+esc(typed)+'</b> isn’t a received lot for this product. Assign it on its receiving line first, then it can ship.</div>'):'';
+  var _emptyHint=_fin?'No lots yet — type the lot you’re receiving.':'No received lots on or before this shipment’s date. Receive the lot first.';
+  m.innerHTML=_newHint
+    +(sec('',un)+sec('This product',mine)+sec('Other saved lots',other)||(isNew?'':'<div style="padding:10px;color:var(--muted);font-size:12.5px">'+_emptyHint+'</div>'));
   m.querySelectorAll('button[data-v]').forEach(function(b){
     b.onmouseenter=function(){ b.style.background='var(--bg)'; }; b.onmouseleave=function(){ b.style.background='none'; };
     b.onclick=function(){ var v=b.getAttribute('data-v'), inp=m._inp; m.remove(); inp.value=v; saveTxnLot(m._txnId,v,inp); };

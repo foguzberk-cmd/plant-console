@@ -3521,6 +3521,94 @@ self.addEventListener('fetch',e=>{
   // also flagged for review. Nothing is ever deleted here — see
   // customers-delete below for that, only run after the person reviews
   // the list this returns.
+  // ===== Clean up stale / duplicate synced transaction lines =====
+  // When a QuickBooks document was synced at a moment QuickBooks returned MORE
+  // lines than it currently has — an invoice later edited down, or a one-time
+  // line doubling — the extra Plant Console transactions have a line-index
+  // suffix (qb_Invoice_<id>_<index>) past that document's CURRENT Line array.
+  // They show up as duplicate rows. Because the document hasn't changed in
+  // QuickBooks since, the incremental sync never re-fetches it to clear them,
+  // and with no full-sync button there's no way to force it from the UI.
+  //
+  // This endpoint clears them: an admin visits it in the browser while logged
+  // in (same as /api/qb/test). It re-reads each affected document from
+  // QuickBooks and drops only Plant Console lines whose index is >= QuickBooks'
+  // current line count — so it can NEVER remove a line QuickBooks still has.
+  //   /api/data/clean-stale-txn-lines                 -> scan every document that
+  //                                                      has a repeated line and trim it
+  //   /api/data/clean-stale-txn-lines?docNumber=73873 -> fix just that one invoice
+  //   /api/data/clean-stale-txn-lines?docId=Invoice_123 -> fix by internal doc id
+  if (url === '/api/data/clean-stale-txn-lines' && req.method === 'GET') {
+    if (!requireAdmin(req, res)) return;
+    try {
+      if (!accessToken) await refreshAccessToken();
+      const itemsTxn = await readItemsTxnData();
+      const transactions = (itemsTxn.transactions || []).slice();
+      // Trailing line index from a synced id, whatever the suffix scheme:
+      // qb_Invoice_123_4 -> 4, _acctline5 -> 5, _disc6 -> 6.
+      const lineIdxOf = id => { const m = typeof id === 'string' ? id.match(/_(?:acctline|disc)?(\d+)$/) : null; return m ? Number(m[1]) : null; };
+      // Group qbDoc transactions by docId (e.g. "Invoice_123").
+      const groups = new Map();
+      transactions.forEach(t => { if (t && t.qbDoc && t.docId) { if (!groups.has(t.docId)) groups.set(t.docId, []); groups.get(t.docId).push(t); } });
+      const wantDocNumber = (queryParams.docNumber || '').trim();
+      const wantDocId = (queryParams.docId || '').trim();
+      let targets = [];
+      if (wantDocId) {
+        targets = groups.has(wantDocId) ? [wantDocId] : [];
+      } else if (wantDocNumber) {
+        // num is "<prefix>-<DocNumber>" — match the document number at the end.
+        for (const [docId, rows] of groups) {
+          if (rows.some(r => String(r.num || '').replace(/^[A-Za-z]+-/, '') === wantDocNumber)) targets.push(docId);
+        }
+      } else {
+        // No parameter: only check documents that actually have a repeated line
+        // signature (same item + qty + amount more than once), so we don't
+        // re-fetch every document in the company from QuickBooks.
+        for (const [docId, rows] of groups) {
+          const seen = new Set();
+          let dup = false;
+          for (const r of rows) {
+            const sig = (r.itemId || '') + '|' + (r.qty || 0) + '|' + (r.lineAmount || 0);
+            if (seen.has(sig)) { dup = true; break; }
+            seen.add(sig);
+          }
+          if (dup) targets.push(docId);
+        }
+      }
+      const removedIds = new Set();
+      const report = [];
+      const errors = [];
+      for (const docId of targets) {
+        const us = docId.indexOf('_');
+        const entity = docId.slice(0, us);
+        const qbId = docId.slice(us + 1);
+        let doc;
+        try { doc = await fetchQBEntityById(entity, qbId); }
+        catch (e) { errors.push({ docId, error: e.message }); continue; }
+        if (!doc) { errors.push({ docId, error: 'not found in QuickBooks' }); continue; }
+        const lineCount = Array.isArray(doc.Line) ? doc.Line.length : 0;
+        if (!lineCount) { errors.push({ docId, error: 'QuickBooks returned no lines (skipped for safety)' }); continue; }
+        const rows = groups.get(docId) || [];
+        const stale = rows.filter(r => { const idx = lineIdxOf(r.id); return idx !== null && idx >= lineCount; });
+        if (stale.length) {
+          stale.forEach(r => removedIds.add(r.id));
+          report.push({ docId, docNumber: String((rows[0] && rows[0].num) || '').replace(/^[A-Za-z]+-/, ''), qbLineCount: lineCount, pcLines: rows.length, removed: stale.length, removedIds: stale.map(r => r.id) });
+        }
+      }
+      if (removedIds.size) {
+        const kept = transactions.filter(t => !(t && removedIds.has(t.id)));
+        await writeItemsTxnData({ items: itemsTxn.items || [], transactions: kept });
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache, no-store, must-revalidate', 'Pragma': 'no-cache' });
+      res.end(JSON.stringify({ success: true, documentsChecked: targets.length, documentsTrimmed: report.length, linesRemoved: removedIds.size, details: report, errors }, null, 2));
+    } catch (err) {
+      const needsReconnect = err.message === 'NEEDS_RECONNECT';
+      res.writeHead(needsReconnect ? 401 : 500, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache, no-store, must-revalidate', 'Pragma': 'no-cache' });
+      res.end(JSON.stringify({ error: err.message, needsReconnect }));
+    }
+    return;
+  }
+
   if (url === '/api/data/customers-find-orphans' && req.method === 'GET') {
     if (!requireAuth(req, res)) return;
     try {

@@ -23011,6 +23011,7 @@ var _lotsAttnOnly=true;    // product view: show only products with a gap by def
 var _lotsLotFilter='';     // '' | 'onhand' | 'empty' (lot view)
 var _lotsLotSort='lotDesc'; // lot view sort: lotDesc | lotAsc | onhandDesc | onhandAsc
 var _lotsExpanded={};      // product view: item id -> true when its card is open (default collapsed)
+var _lotsActive='active';  // '' all | 'active' | 'inactive' — hide (deleted) QB products by default
 var _lotsLotExpanded={};   // lot view: lot key -> true when its card is open (default collapsed)
 
 function _lotDeptOf(it){ var g=String(it&&it.groupName||''); return /su[cjk]uk/i.test(g)?'sujuk':(/gyro/i.test(g)?'gyro':''); }
@@ -23023,7 +23024,12 @@ function _lotTxnCustomer(t){
 }
 // Single pass: per-item lot breakdown + a global per-lot rollup.
 function _lotsData(){
-  var gyro={}; items.forEach(function(it){ if(_lotTrackedItem(it)) gyro[it.id]=it; });
+  var gyro={}; items.forEach(function(it){
+    if(!_lotTrackedItem(it)) return;
+    if(_lotsActive==='active' && it.active===false) return;   // hide inactive (deleted) QB products
+    if(_lotsActive==='inactive' && it.active!==false) return; // show only inactive
+    gyro[it.id]=it;
+  });
   var byItem={}, byLot={};
   function itemRec(id){ if(!byItem[id]){ var it=gyro[id]; byItem[id]={it:it,qb:_itemQbQty(it),lots:{},order:[],unlotted:[]}; } return byItem[id]; }
   transactions.forEach(function(t){
@@ -23083,6 +23089,11 @@ function renderLotsView(){
     +'<div class="txn-toolbar" style="gap:10px">'
       +'<input id="lotsSearch" value="'+esc(_lotsSearch)+'" oninput="_lotsOnSearch(this.value)" placeholder="'+(isProd?'Search a product or lot #…':'Search a lot #, product, or customer…')+'" style="flex:1;min-width:240px;padding:9px 13px;border:1.5px solid var(--line);border-radius:10px;font-size:13px;background:var(--panel);color:var(--ink);outline:none"/>'
       +chips
+      +(function(){ var sa=function(v){ return _lotsActive===v?' selected':''; }; return '<select onchange="_setLotsActive(this.value)" title="Filter by product status" style="padding:7px 10px;border:1.5px solid var(--line);border-radius:10px;font-size:12.5px;background:var(--panel);color:var(--ink);outline:none;cursor:pointer">'
+        +'<option value="active"'+sa('active')+'>Active only</option>'
+        +'<option value=""'+sa('')+'>Active + inactive</option>'
+        +'<option value="inactive"'+sa('inactive')+'>Inactive (deleted) only</option>'
+        +'</select>'; })()
       +(!isProd?(function(){ var sel=function(v){ return _lotsLotSort===v?' selected':''; }; return '<select onchange="_setLotsLotSort(this.value)" title="Sort lots" style="padding:7px 10px;border:1.5px solid var(--line);border-radius:10px;font-size:12.5px;background:var(--panel);color:var(--ink);outline:none;cursor:pointer">'
         +'<option value="lotDesc"'+sel('lotDesc')+'>Lot # (high → low)</option>'
         +'<option value="lotAsc"'+sel('lotAsc')+'>Lot # (low → high)</option>'
@@ -23100,6 +23111,8 @@ function _setLotsAttn(v){ _lotsAttnOnly=v; renderLotsView(); }
 function _setLotsLotFilter(f){ _lotsLotFilter=f; renderLotsView(); }
 function _setLotsLotSort(s){ _lotsLotSort=s; _renderLotsBody(); }
 window._setLotsLotSort=_setLotsLotSort;
+function _setLotsActive(v){ _lotsActive=v; _renderLotsBody(); }
+window._setLotsActive=_setLotsActive;
 function _toggleLotCard(id){ _lotsExpanded[id]=!_lotsExpanded[id]; _renderLotsBody(); }
 function _toggleLotLotCard(k){ _lotsLotExpanded[k]=!_lotsLotExpanded[k]; _renderLotsBody(); }
 function _expandAllLots(v){ try{ var d=_lotsData(); if(_lotsMode==='prod') Object.keys(d.byItem).forEach(function(id){ _lotsExpanded[id]=!!v; }); else Object.keys(d.byLot).forEach(function(k){ _lotsLotExpanded[k]=!!v; }); }catch(e){} _renderLotsBody(); }

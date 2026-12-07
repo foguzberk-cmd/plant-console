@@ -22855,6 +22855,16 @@ function _effectiveTxnLots(t){
   var ol=lc.orderLot[t.id]; if(ol) return {lots:[{lot:ol,qty:Math.abs(Number(t.qty)||0)}],source:'order'};
   return null;
 }
+// A movement dated ON OR BEFORE the product's by-hand lot baseline ("Lot
+// breakdown set") is already summarized by that declared breakdown — its lot is
+// water under the bridge, so it is never flagged as needing one (Dec 2026, per
+// Fikret: "all prior flags are discarded with the lot id adjustment"). Only
+// movements AFTER the baseline can still need a lot.
+function _beforeLotBaseline(t){
+  if(!t||!t.itemId) return false;
+  var base=_lotBaselineOf(t.itemId);
+  return !!(base && base.at && String(t.date||'')<=base.at);
+}
 function _txnNeedsLot(t){
   if(!_lotTrackedTxn(t)||_effectiveTxnLots(t)) return false;
   // Physical counts (QB Inventory Adjustments) land on the MAIN PRODUCT total,
@@ -22864,6 +22874,7 @@ function _txnNeedsLot(t){
   // Lots editor. So a count is never flagged as "needs lot #". (It can still be
   // given a lot by hand via Edit lot # — this only stops the forced nag.)
   if(t.type==='adjustment') return false;
+  if(_beforeLotBaseline(t)) return false; // summarized by the lot baseline
   var d=String(t.date||''); if(d<LOT_TRACKING_START) return false;
   var b=_lotCacheFresh().baseline[t.itemId];
   return !(b && d<b); // dated before the product's latest inventory adjustment → no longer needed
@@ -22874,7 +22885,7 @@ function _txnNeedsLot(t){
 // pre-physical-count shipments that _txnNeedsLot intentionally stops flagging.
 // Used only when reconciling one product from the Items tab's Unknown-lot link,
 // so the whole gap can be assigned to lots and driven to zero.
-function _txnUnlotted(t){ return _lotTrackedTxn(t) && !_effectiveTxnLots(t); }
+function _txnUnlotted(t){ return _lotTrackedTxn(t) && !_effectiveTxnLots(t) && !_beforeLotBaseline(t); }
 // "Available to pick a lot # now" (Dec 2026). An unlotted lot-tracked line that
 // can actually be assigned under the received-before-shipped rule: a receiving
 // (incoming) line can always create/type its lot, but a shipment can only be
@@ -23019,7 +23030,7 @@ function _lotsData(){
     if(!gyro[t.itemId]||!_lotTrackedTxn(t)) return;
     if(Math.abs(Number(t.qty)||0)<0.0005) return; // a zero-weight line has nothing to lot
     var e=_effectiveTxnLots(t), rec=itemRec(t.itemId);
-    if(!e){ rec.unlotted.push(t); return; }   // fixable: no lot assigned
+    if(!e){ if(!_beforeLotBaseline(t)) rec.unlotted.push(t); return; }   // fixable: no lot assigned (pre-baseline movements are summarized, not flagged)
     if(e.unassigned) return;                   // intentionally no lot
     var out=_txnSigned(t)<0;
     var isAdj=(t.type==='adjustment'); // physical counts are not plain receive/ship

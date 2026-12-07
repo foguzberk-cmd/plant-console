@@ -3689,6 +3689,55 @@ self.addEventListener('fetch',e=>{
         return;
       }
 
+      // ?purgeDeletedFrom=YYYY-MM-DD[&to=YYYY-MM-DD][&dry=1] — ONE-SHOT sweep.
+      // Asks QuickBooks for every Invoice/Bill/SalesReceipt/CreditMemo/
+      // VendorCredit whose TxnDate falls in the window, then removes every PC
+      // qbDoc line in that window whose document QuickBooks no longer has. This
+      // clears a batch of deletions in a single call instead of one number at a
+      // time. SAFE: an entity is only acted on if its QuickBooks list came back
+      // cleanly (a failed/partial query skips that entity — nothing removed),
+      // and only qbDoc rows inside the date window are ever touched.
+      const purgeFrom = (queryParams.purgeDeletedFrom || '').trim();
+      if (purgeFrom) {
+        const to = (queryParams.to || '').trim() || new Date().toISOString().slice(0, 10);
+        const dry = (queryParams.dry || '') === '1';
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(purgeFrom) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) {
+          res.writeHead(400, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'purgeDeletedFrom and to must be YYYY-MM-DD' })); return;
+        }
+        const entSet = { Bill: 1, Invoice: 1, SalesReceipt: 1, CreditMemo: 1, VendorCredit: 1 };
+        const entOf = t => t.qbDocType || (t.docId.indexOf('_') >= 0 ? t.docId.slice(0, t.docId.indexOf('_')) : '');
+        const inRange = transactions.filter(t => t && t.qbDoc && t.docId && t.date && t.date >= purgeFrom && t.date <= to && entSet[entOf(t)]);
+        const presentEntities = Array.from(new Set(inRange.map(entOf)));
+        await ensureFreshToken();
+        const existingIdsByEnt = {}; const queryErrors = [];
+        for (const ent of presentEntities) {
+          const ids = new Set(); let start = 1; let ok = true;
+          while (start < 50000) {
+            const q = `SELECT Id FROM ${ent} WHERE TxnDate >= '${purgeFrom}' AND TxnDate <= '${to}' STARTPOSITION ${start} MAXRESULTS 100`;
+            let r;
+            try { r = await httpsRequest({ hostname: 'quickbooks.api.intuit.com', path: `/v3/company/${activeRealm}/query?query=${encodeURIComponent(q)}&minorversion=75`, method: 'GET', headers: { 'Authorization': 'Bearer ' + accessToken, 'Accept': 'application/json' } }); }
+            catch (e) { queryErrors.push({ entity: ent, error: e.message }); ok = false; break; }
+            if (r.status !== 200) { queryErrors.push({ entity: ent, error: 'QB ' + r.status }); ok = false; break; }
+            const rows = ((JSON.parse(r.body).QueryResponse || {})[ent]) || [];
+            rows.forEach(x => ids.add(String(x.Id)));
+            if (rows.length < 100) break;
+            start += 100;
+          }
+          if (ok) existingIdsByEnt[ent] = ids;
+        }
+        const removeSet = new Set(); const removedDocs = {};
+        inRange.forEach(t => {
+          const ent = entOf(t);
+          if (!existingIdsByEnt[ent]) return; // entity not safely queried → leave it
+          const id = t.docId.slice(t.docId.indexOf('_') + 1);
+          if (!existingIdsByEnt[ent].has(String(id))) { removeSet.add(t.id); removedDocs[t.docId] = docNumOf(t.num); }
+        });
+        if (!dry && removeSet.size) { const kept = transactions.filter(t => !(t && removeSet.has(t.id))); await writeItemsTxnData({ items: itemsTxn.items || [], transactions: kept }); }
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache, no-store' });
+        res.end(JSON.stringify({ mode: 'purgeDeletedRange', dryRun: dry, from: purgeFrom, to, entitiesChecked: presentEntities, qbRowsInRange: Object.keys(existingIdsByEnt).reduce((s, e) => s + existingIdsByEnt[e].size, 0), pcDocsInRange: new Set(inRange.map(t => t.docId)).size, docsRemoved: Object.keys(removedDocs).length, linesRemoved: dry ? 0 : removeSet.size, removedDocNumbers: Array.from(new Set(Object.values(removedDocs))).sort().slice(0, 500), queryErrors }, null, 2));
+        return;
+      }
+
       // ?dedupe=editcopies — remove stale NON-QuickBooks copies of QuickBooks
       // documents (the actual cause of the doubled invoices). Editing a synced
       // bill in the document modal used to rewrite its lines as manual

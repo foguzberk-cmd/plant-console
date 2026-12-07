@@ -20484,40 +20484,108 @@ function openInvoiceLotEditor(docId){
   var lines=all.filter(_lotTrackedTxn);
   if(!lines.length){ notify('This bill has no GYRO/SUJUK lines, so there’s no lot # to assign.'); return; }
   var first=all[0]||lines[0];
-  var vals=lines.map(function(t){ var e=_effectiveTxnLots(t); return (e&&!e.unassigned&&e.lots&&e.lots.length===1)?e.lots[0].lot:''; });
+  // Per-line split state: each line holds one or more {lot, qty} rows. Seed
+  // from whatever lots the line already has; an unlotted line starts with one
+  // row pre-filled to the whole line quantity (so a simple single-lot pick is
+  // one step, and splitting is just "+ Add lot"). This editor writes ONLY the
+  // lot tags (txnLots) — it never touches the document's quantities/amounts, so
+  // the QB line can't be rewritten or duplicated. The count amount is shown for
+  // context (read-only); only the lot split is editable.
+  var state=lines.map(function(t){
+    var e=_effectiveTxnLots(t), lineQty=Math.abs(Number(t.qty)||0);
+    var rows=(e&&!e.unassigned&&e.lots&&e.lots.length)
+      ? e.lots.map(function(l){ return {lot:String(l.lot||''), qty:(l.qty!==undefined&&l.qty!==null&&l.qty!=='')?String(Math.abs(Number(l.qty)||0)):''}; })
+      : [{lot:'', qty:String(lineQty)}];
+    return {t:t, lineQty:lineQty, rows:rows};
+  });
   var old=document.getElementById('invLotModal'); if(old) old.remove();
   var bg=document.createElement('div'); bg.id='invLotModal';
   bg.style.cssText='position:fixed;inset:0;z-index:1600;background:rgba(0,0,0,.35);display:flex;align-items:center;justify-content:center;padding:16px';
   bg.onclick=function(ev){ if(ev.target===bg) bg.remove(); };
-  function rowHtml(t,i){
-    var it=_txnItem(t), nm=_plainProductName(it?it.name:(t.lineDesc||t.desc||'—'));
-    var opts=_lotSuggestionsTxn(t).filter(function(o){ return o.v!=='Unassigned'; });
-    var dl='invlot_dl_'+i;
-    return '<div style="display:flex;align-items:center;gap:10px;margin-bottom:8px">'
-      +'<div style="flex:1;font-size:13px">'+esc(nm)+' <span style="color:var(--muted);font-family:var(--mono);font-size:11.5px">'+fmtNum2(Math.abs(Number(t.qty)||0))+' lbs</span></div>'
-      +'<input list="'+dl+'" data-i="'+i+'" value="'+esc(vals[i])+'" placeholder="Lot #" autocomplete="off" style="width:160px;height:32px;border:1px solid var(--line);border-radius:8px;padding:0 10px;font:inherit;font-family:var(--mono)">'
-      +'<datalist id="'+dl+'">'+opts.map(function(o){ return '<option value="'+esc(o.v)+'">'+esc((o.label.split('·')[1]||'').trim())+'</option>'; }).join('')+'</datalist>'
-      +'</div>';
+  function countNote(t){
+    if(t.type!=='adjustment') return '';
+    var q=Number(t.qty||0);
+    var onRec=(t.onRecord!==undefined)?Number(t.onRecord):(t.onRecordAtCount!==undefined?Number(t.onRecordAtCount):undefined);
+    var cnt=(t.physicalCount!==undefined)?Number(t.physicalCount):(onRec!==undefined?onRec+q:undefined);
+    var ax=(t.physicalCount===undefined)?'≈':'';
+    if(cnt===undefined) return '';
+    return '<div style="font-size:11px;color:var(--muted);font-family:var(--mono);margin-top:2px">on record '+ax+fmtNum2(onRec)+' lbs → counted '+ax+'<b style="color:var(--ink)">'+fmtNum2(cnt)+' lbs</b> · difference '+(q>=0?'+':'')+fmtNum2(q)+'</div>';
   }
-  bg.innerHTML='<div role="dialog" aria-label="Edit lot numbers" style="background:var(--panel);border-radius:12px;max-width:540px;width:100%;padding:18px 20px;box-shadow:0 20px 60px rgba(0,0,0,.25)">'
-    +'<div style="font-weight:700;font-size:16px">Edit lot #</div>'
-    +'<div style="font-size:12.5px;color:var(--muted);margin:4px 0 14px">'+esc(first.num||'')+(first.date?' · '+esc(first.date):'')+(first.account?' · '+esc(first.account):'')+' — pick a received lot for each line. Only lots received on or before this date are offered. Leave blank to clear.</div>'
-    +lines.map(rowHtml).join('')
-    +'<div id="invLotErr" style="min-height:18px;font-size:12.5px;margin-top:6px;color:#c0392b"></div>'
-    +'<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px"><button type="button" class="btn btn-sm" id="ilCancel">Cancel</button><button type="button" class="btn btn-sm btn-primary" id="ilSave">Save</button></div>'
+  function lineSum(st){ return st.rows.reduce(function(a,r){ var q=Number(r.qty); return a+(isNaN(q)?0:q); },0); }
+  function lineHtml(st,li){
+    var t=st.t, it=_txnItem(t), nm=_plainProductName(it?it.name:(t.lineDesc||t.desc||'—'));
+    var opts=_lotSuggestionsTxn(t).filter(function(o){ return o.v!=='Unassigned'; });
+    var dl='invlot_dl_'+li;
+    var split=st.rows.length>1;
+    var s=Math.round(lineSum(st)*1000)/1000, ok=Math.abs(s-st.lineQty)<0.01;
+    var rowsHtml=st.rows.map(function(r,ri){
+      return '<div style="display:flex;gap:8px;margin-top:6px">'
+        +'<input list="'+dl+'" data-li="'+li+'" data-ri="'+ri+'" data-f="lot" value="'+esc(r.lot)+'" placeholder="Lot #" autocomplete="off" style="flex:2;height:32px;border:1px solid var(--line);border-radius:8px;padding:0 10px;font:inherit;font-family:var(--mono)">'
+        +'<input data-li="'+li+'" data-ri="'+ri+'" data-f="qty" value="'+esc(r.qty)+'" placeholder="lbs" inputmode="decimal" style="width:84px;height:32px;border:1px solid var(--line);border-radius:8px;padding:0 8px;font:inherit;font-family:var(--mono);text-align:right">'
+        +(st.rows.length>1?'<button type="button" class="btn btn-sm" data-rm-li="'+li+'" data-rm-ri="'+ri+'" title="Remove this lot">✕</button>':'<span style="width:30px"></span>')
+        +'</div>';
+    }).join('');
+    return '<div style="border:1px solid var(--line);border-radius:10px;padding:11px 12px;margin-bottom:10px">'
+      +'<div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px">'
+        +'<div style="font-size:13px;font-weight:600">'+esc(nm)+' <span style="color:var(--muted);font-family:var(--mono);font-size:11.5px;font-weight:400">'+fmtNum2(st.lineQty)+' lbs</span></div>'
+      +'</div>'
+      +countNote(t)
+      +rowsHtml
+      +'<datalist id="'+dl+'">'+opts.map(function(o){ return '<option value="'+esc(o.v)+'">'+esc((o.label.split('·')[1]||'').trim())+'</option>'; }).join('')+'</datalist>'
+      +'<div style="display:flex;justify-content:space-between;align-items:center;margin-top:7px">'
+        +'<button type="button" class="btn btn-sm" data-add-li="'+li+'">+ Split into another lot</button>'
+        +(split?'<span style="font-size:11.5px;font-family:var(--mono);font-weight:700;color:'+(ok?'#1a7a3c':'#c0392b')+'">'+fmtNum2(s)+' / '+fmtNum2(st.lineQty)+' lbs'+(ok?' ✓':' — must match')+'</span>':'')
+      +'</div>'
     +'</div>';
-  document.body.appendChild(bg);
-  bg.querySelectorAll('input[data-i]').forEach(function(inp){ inp.oninput=function(){ vals[Number(inp.getAttribute('data-i'))]=inp.value; }; });
-  bg.querySelector('#ilCancel').onclick=function(){ bg.remove(); };
-  bg.querySelector('#ilSave').onclick=async function(){
+  }
+  function redraw(){
+    bg.innerHTML='<div role="dialog" aria-label="Edit lot numbers" style="background:var(--panel);border-radius:12px;max-width:560px;width:100%;max-height:86vh;overflow:auto;padding:18px 20px;box-shadow:0 20px 60px rgba(0,0,0,.25)">'
+      +'<div style="font-weight:700;font-size:16px">Edit lot #</div>'
+      +'<div style="font-size:12.5px;color:var(--muted);margin:4px 0 14px">'+esc(first.num||'')+(first.date?' · '+esc(first.date):'')+(first.account?' · '+esc(first.account):'')+' — assign a received lot to each line, or split a line across several lots so they add up to its quantity. Only lots received on or before this date are offered. This changes the lot # only, never the counted amount.</div>'
+      +state.map(lineHtml).join('')
+      +'<div id="invLotErr" style="min-height:18px;font-size:12.5px;margin-top:2px;color:#c0392b"></div>'
+      +'<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px"><button type="button" class="btn btn-sm" id="ilCancel">Cancel</button><button type="button" class="btn btn-sm btn-primary" id="ilSave">Save</button></div>'
+      +'</div>';
+    bg.querySelectorAll('input[data-f]').forEach(function(inp){
+      inp.oninput=function(){
+        var li=Number(inp.getAttribute('data-li')), ri=Number(inp.getAttribute('data-ri')), f=inp.getAttribute('data-f');
+        state[li].rows[ri][f]=inp.value;
+        if(f==='qty' && state[li].rows.length>1) redraw();
+      };
+    });
+    bg.querySelectorAll('[data-add-li]').forEach(function(b){ b.onclick=function(){ state[Number(b.getAttribute('data-add-li'))].rows.push({lot:'',qty:''}); redraw(); }; });
+    bg.querySelectorAll('[data-rm-li]').forEach(function(b){ b.onclick=function(){ var li=Number(b.getAttribute('data-rm-li')), ri=Number(b.getAttribute('data-rm-ri')); state[li].rows.splice(ri,1); if(!state[li].rows.length) state[li].rows.push({lot:'',qty:''}); redraw(); }; });
+    bg.querySelector('#ilCancel').onclick=function(){ bg.remove(); };
+    bg.querySelector('#ilSave').onclick=onSave;
+  }
+  async function onSave(){
     var errEl=bg.querySelector('#invLotErr'); errEl.textContent='';
-    for(var i=0;i<lines.length;i++){ var v=String(vals[i]||'').trim(); if(!v) continue; var er=_lotAssignError(lines[i], v); if(er){ errEl.textContent=er; return; } }
+    var payloads=[];
+    for(var li=0;li<state.length;li++){
+      var st=state[li], t=st.t;
+      var clean=st.rows.filter(function(r){ return String(r.lot||'').trim()||String(r.qty||'').trim(); })
+                       .map(function(r){ return {lot:String(r.lot||'').trim(), qty:Number(r.qty)}; });
+      if(!clean.length){ payloads.push({id:t.id,lots:[]}); continue; } // cleared
+      if(clean.some(function(r){ return !r.lot; })){ errEl.textContent='Every quantity needs a lot # ('+_plainProductName((_txnItem(t)||{}).name||'')+').'; return; }
+      for(var c=0;c<clean.length;c++){ var er=_lotAssignError(t, clean[c].lot); if(er){ errEl.textContent=er; return; } }
+      if(clean.length===1){
+        // Whole line to one lot — qty optional (backfilled from the line).
+        payloads.push({id:t.id, lots:(isNaN(clean[0].qty)||!clean[0].qty)?[{lot:clean[0].lot}]:[{lot:clean[0].lot,qty:clean[0].qty}]});
+      } else {
+        if(clean.some(function(r){ return isNaN(r.qty); })){ errEl.textContent='Each split lot needs a quantity ('+_plainProductName((_txnItem(t)||{}).name||'')+').'; return; }
+        var sum=Math.round(clean.reduce(function(a,r){ return a+(r.qty||0); },0)*1000)/1000;
+        if(Math.abs(sum-st.lineQty)>0.01){ errEl.textContent='The lots for '+_plainProductName((_txnItem(t)||{}).name||'')+' must add up to '+fmtNum2(st.lineQty)+' lbs (now '+fmtNum2(sum)+').'; return; }
+        payloads.push({id:t.id, lots:clean});
+      }
+    }
     var btn=bg.querySelector('#ilSave'); btn.disabled=true;
     try{
-      for(var j=0;j<lines.length;j++){ var vv=String(vals[j]||'').trim(); await _postTxnLots(lines[j].id, vv?[{lot:vv}]:[]); }
+      for(var p=0;p<payloads.length;p++){ await _postTxnLots(payloads[p].id, payloads[p].lots); }
       bg.remove(); notify('Lot # saved.',{kind:'success'}); try{ renderTxnTable(); }catch(e){}
     }catch(e){ btn.disabled=false; errEl.textContent=e.message||'Could not save.'; }
-  };
+  }
+  redraw();
+  document.body.appendChild(bg);
 }
 window.openInvoiceLotEditor=openInvoiceLotEditor;
 

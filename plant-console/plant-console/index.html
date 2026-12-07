@@ -23000,18 +23000,32 @@ function _lotsData(){
     if(!e){ rec.unlotted.push(t); return; }   // fixable: no lot assigned
     if(e.unassigned) return;                   // intentionally no lot
     var out=_txnSigned(t)<0;
-    var isAdj=(t.type==='adjustment'); // physical counts tracked in their own column
+    var isAdj=(t.type==='adjustment'); // physical counts are not plain receive/ship
     e.lots.forEach(function(l){
       var key=String(l.lot||'').trim(); if(!key) return; var K=key.toUpperCase();
       var q=Math.abs(Number(l.qty)||0);
       if(!rec.lots[K]){ rec.lots[K]={lot:key,inQ:0,outQ:0}; rec.order.push(K); }
       rec.lots[K][out?'outQ':'inQ']+=q; // By-product view keeps net (adjustments folded in)
-      if(!byLot[K]){ byLot[K]={lot:key,recv:0,ship:0,adj:0,products:{},shipTo:[]}; }
+      if(!byLot[K]){ byLot[K]={lot:key,recv:0,ship:0,products:{},shipTo:[]}; }
       var L=byLot[K];
-      if(isAdj) L.adj+=(out?-q:q); else L[out?'ship':'recv']+=q;
-      if(!L.products[t.itemId]) L.products[t.itemId]={it:gyro[t.itemId],recv:0,ship:0,adj:0};
-      if(isAdj) L.products[t.itemId].adj+=(out?-q:q); else L.products[t.itemId][out?'ship':'recv']+=q;
+      if(!isAdj) L[out?'ship':'recv']+=q; // lifetime received / shipped (adjustments excluded)
+      if(!L.products[t.itemId]) L.products[t.itemId]={it:gyro[t.itemId],recv:0,ship:0,onhand:0};
+      if(!isAdj) L.products[t.itemId][out?'ship':'recv']+=q;
       if(out && !isAdj) L.shipTo.push({customer:_lotTxnCustomer(t),num:t.num||'',date:t.date||'',qty:q});
+    });
+  });
+  // On-hand per (product, lot) comes from the SAME baseline-aware math as the
+  // Items tab and the lot-history balance sheet, so the Lots page agrees with
+  // them. The Adjusted column is then the residual that makes
+  // Received − Shipped + Adjusted = On hand — it captures physical-count
+  // adjustments AND any by-hand lot baseline (the "Lot breakdown set").
+  Object.keys(gyro).forEach(function(id){
+    var it=gyro[id], lnb; try{ lnb=_lotNetBreakdown(it); }catch(e){ return; }
+    (lnb.rows||[]).forEach(function(r){
+      var K=String(r.lot||'').trim().toUpperCase(); if(!K) return;
+      if(!byLot[K]) byLot[K]={lot:r.lot,recv:0,ship:0,products:{},shipTo:[]};
+      if(!byLot[K].products[id]) byLot[K].products[id]={it:it,recv:0,ship:0,onhand:0};
+      byLot[K].products[id].onhand=r.net;
     });
   });
   return {byItem:byItem,byLot:byLot};
@@ -23127,7 +23141,11 @@ function _lotsProdHtml(data,q,canEdit){
 }
 function _lotsLotHtml(data,q){
   var keys=Object.keys(data.byLot);
-  var list=keys.map(function(K){ var L=data.byLot[K]; return {K:K,lot:L.lot,recv:L.recv,ship:L.ship,adj:(L.adj||0),onhand:Math.round((L.recv-L.ship+(L.adj||0))*1000)/1000,products:L.products,shipTo:L.shipTo}; });
+  var list=keys.map(function(K){ var L=data.byLot[K];
+    var onhand=Object.keys(L.products).reduce(function(s,id){ return s+(Number(L.products[id].onhand)||0); },0);
+    onhand=Math.round(onhand*1000)/1000;
+    var adj=Math.round((onhand-(L.recv-L.ship))*1000)/1000; // residual = adjustments + baseline
+    return {K:K,lot:L.lot,recv:L.recv,ship:L.ship,adj:adj,onhand:onhand,products:L.products,shipTo:L.shipTo}; });
   list=list.filter(function(L){
     if(_lotsLotFilter==='onhand' && !(L.onhand>0.0005)) return false;
     if(_lotsLotFilter==='empty' && Math.abs(L.onhand)>0.0005) return false;
@@ -23152,7 +23170,7 @@ function _lotsLotHtml(data,q){
   var cards=list.map(function(L){
     var prodIds=Object.keys(L.products);
     var prodHtml='<table class="txn-table" style="width:100%"><thead><tr><th class="l">Product</th><th style="text-align:right;width:120px">Received</th><th style="text-align:right;width:120px">Shipped</th><th style="text-align:right;width:120px">Adjusted</th><th style="text-align:right;width:120px">On hand</th></tr></thead><tbody>'
-      +prodIds.map(function(id){ var p=L.products[id]; var padj=Number(p.adj)||0; var oh=Math.round((p.recv-p.ship+padj)*1000)/1000; return '<tr>'
+      +prodIds.map(function(id){ var p=L.products[id]; var oh=Math.round((Number(p.onhand)||0)*1000)/1000; var padj=Math.round((oh-(p.recv-p.ship))*1000)/1000; return '<tr>'
         +'<td class="l" style="font-size:13px">'+esc(p.it?p.it.name:id)+'</td>'
         +'<td style="text-align:right;font-family:var(--mono);font-size:12.5px">'+fmtNum2(p.recv)+'</td>'
         +'<td style="text-align:right;font-family:var(--mono);font-size:12.5px">'+fmtNum2(p.ship)+'</td>'

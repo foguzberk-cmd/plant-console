@@ -15871,6 +15871,16 @@ function recalcQuantities(){
           }
           addHist(t.itemId, li, Number(t.physicalCount)-histBal);
         } else {
+          // QB-pulled Inventory Adjustment: QuickBooks only sends the signed
+          // DIFFERENCE (QtyDiff), never the counted total. Capture the running
+          // on-hand just before this adjustment (lock-once, same rule as the
+          // manual-count branch above) so the Transactions view can SHOW a
+          // computed counted value (on record + diff). This never changes any
+          // balance math — it only records a snapshot for display.
+          var histBalQB=(histMap[t.itemId]&&histMap[t.itemId][li]!==undefined)?histMap[t.itemId][li]:0;
+          if(t.onRecord===undefined && t.onRecordAtCount===undefined){
+            t.onRecordAtCount=histBalQB;
+          }
           addHist(t.itemId, li, q);
         }
         break;
@@ -20357,9 +20367,27 @@ function renderTxnTable(){
             lv=q*price;
           }
           if(!price && q && lv) price=lv/q;
+          // Physical count / inventory adjustment: show the COUNTED value, not
+          // just the +/- difference. Manual counts store the real counted total
+          // (physicalCount) and on-record snapshot (onRecord). QB-pulled counts
+          // only carry the signed difference, so the counted total is COMPUTED
+          // (on record + diff) and shown with a "≈" to flag it as derived. This
+          // is read-only context — the count amount itself must never be edited
+          // here (that would rewrite the QB line and duplicate the transaction).
+          var _adjNote='';
+          if(t.type==='adjustment'){
+            var _onRec=(t.onRecord!==undefined)?Number(t.onRecord)
+                     :(t.onRecordAtCount!==undefined?Number(t.onRecordAtCount):undefined);
+            var _cnt=(t.physicalCount!==undefined)?Number(t.physicalCount)
+                    :(_onRec!==undefined?_onRec+q:undefined);
+            var _ax=(t.physicalCount===undefined)?'≈':'';
+            if(_cnt!==undefined){
+              _adjNote='<div style="font-size:10.5px;color:var(--muted);margin-top:3px;font-family:var(--mono)">on record '+_ax+fmtNum2(_onRec)+' lbs&nbsp; → &nbsp;counted '+_ax+'<b style="color:var(--ink)">'+fmtNum2(_cnt)+' lbs</b>&nbsp; · &nbsp;difference '+(q>=0?'+':'')+fmtNum2(q)+'</div>';
+            }
+          }
           return '<tr style="background:'+(_txnNeedsLotView(t)?'#fff4e5':'var(--bg)')+'">'
             +'<td></td>'
-            +'<td style="padding-left:24px;font-size:12.5px">'+esc(nm)+(it&&it.sku?' <span style="font-family:var(--mono);font-size:10px;color:var(--cold)">'+esc(it.sku)+'</span>':'')+_txnLotCellHtml(t)+'</td>'
+            +'<td style="padding-left:24px;font-size:12.5px">'+esc(nm)+(it&&it.sku?' <span style="font-family:var(--mono);font-size:10px;color:var(--cold)">'+esc(it.sku)+'</span>':'')+_txnLotCellHtml(t)+_adjNote+'</td>'
             +'<td style="font-family:var(--mono);font-size:12px;color:var(--muted)">'+fmtNum2(q)+' '+(t.unit||'lbs')+'</td>'
             +'<td style="font-family:var(--mono);font-size:12px;text-align:right">'+fmtMoney(price)+' &middot; <b>$'+lv.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})+'</b></td>'
             +'<td></td></tr>';

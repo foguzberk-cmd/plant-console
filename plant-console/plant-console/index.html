@@ -20857,18 +20857,50 @@ function viewLotHistory(itemId, lotKey){
       e.lots.forEach(function(l){ if(String(l.lot).trim().toUpperCase()!==lotUpper) return; recs.push({t:t, qty:Math.abs(Number(l.qty)||0), out:_txnSigned(t)<0, source:e.source}); });
     }
   });
-  recs.sort(function(a,b){ var da=a.t.date||'', db=b.t.date||''; if(da!==db) return da<db?-1:1; return txnSortTime(a.t)-txnSortTime(b.t); });
+  // Lot baseline (Dec 2026): when the user declared this lot's balance from the
+  // product's Lots editor, show it in the history as a "Lot breakdown set" line
+  // that RESETS the running balance to the declared amount — exactly like a
+  // physical-count line on a balance sheet. Movements before that date still
+  // show (history is never deleted), but the set line catches the balance up,
+  // and movements after it build from there. This makes the running balance
+  // reconcile to what the Items tab shows.
+  var _baseInfo=isUnknown?null:_lotBaselineOf(itemId);
+  var _baseAmt=(_baseInfo&&_baseInfo.at&&_baseInfo.map[lotUpper])?_baseInfo.map[lotUpper].qty:null;
+  var _baseAt=(_baseAmt!==null)?_baseInfo.at:null;
+  var allRecs=recs.slice();
+  if(_baseAt!==null) allRecs.push({baseline:true, date:_baseAt, amount:_baseAmt});
+  allRecs.sort(function(a,b){
+    var da=a.baseline?a.date:(a.t.date||''), db=b.baseline?b.date:(b.t.date||'');
+    if(da!==db) return da<db?-1:1;
+    if(a.baseline&&!b.baseline) return 1;   // the set line sits AFTER same-day movements
+    if(b.baseline&&!a.baseline) return -1;
+    if(a.baseline&&b.baseline) return 0;
+    return txnSortTime(a.t)-txnSortTime(b.t);
+  });
   var running=0, totIn=0, totOut=0;
-  var rows=recs.map(function(r){
+  var rows=allRecs.map(function(r){
+    if(r.baseline){
+      running=r.amount;
+      var bds=r.date?new Date(r.date+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}):'—';
+      return '<tr style="background:#eef6f0">'
+        +'<td style="font-size:12px">'+bds+'</td>'
+        +'<td style="font-family:var(--mono);font-size:11px;color:#1a7a3c;font-weight:700">Lot breakdown set<div style="font-size:10px;color:var(--muted)">counted / declared by hand</div></td>'
+        +'<td><span class="type-badge" style="background:#e7f4ec;color:#1a7a3c">Baseline</span></td>'
+        +'<td></td><td></td>'
+        +'<td style="font-family:var(--mono);font-size:12px;text-align:right;font-weight:800;color:#1a7a3c">'+fmtNum2(running)+'</td>'
+        +'<td style="font-size:11px;color:var(--muted)">balance set</td>'
+        +'</tr>';
+    }
     running += r.out?-r.qty:r.qty;
     if(r.out) totOut+=r.qty; else totIn+=r.qty;
     var t=r.t;
+    var pre=(_baseAt!==null && String(t.date||'')<=_baseAt);
     var ds=t.date?new Date(t.date+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}):'—';
     if(t.time) ds+='<div style="font-size:10px;color:var(--muted)">'+t.time+'</div>';
     var who=t.desc?esc(String(t.desc).replace(/^Inventory Adjust.*/,'Physical count').slice(0,42)):'';
     var openArg=t.docId?('\''+t.docId+'\',true'):('\''+t.id+'\',false');
-    var src=r.source==='order'?'from order':(r.source==='txn'?'assigned':'');
-    return '<tr style="cursor:pointer" onclick="openBillFromReport('+openArg+')" title="Open this transaction">'
+    var src=pre?'before set':(r.source==='order'?'from order':(r.source==='txn'?'assigned':''));
+    return '<tr style="cursor:pointer'+(pre?';opacity:.55':'')+'" onclick="openBillFromReport('+openArg+')" title="Open this transaction">'
       +'<td style="font-size:12px">'+ds+'</td>'
       +'<td style="font-family:var(--mono);font-size:11px;color:var(--cold);text-decoration:underline">'+esc(t.num||'—')+(who?'<div style="font-size:10px;color:var(--muted);text-decoration:none">'+who+'</div>':'')+'</td>'
       +'<td><span class="type-badge type-'+t.type+'">'+(TXN_TYPES[t.type]||t.type)+'</span></td>'
@@ -20878,7 +20910,7 @@ function viewLotHistory(itemId, lotKey){
       +'<td style="font-size:11px;color:var(--muted)">'+src+'</td>'
       +'</tr>';
   }).reverse().join('');
-  var net=Math.round((totIn-totOut)*1000)/1000;
+  var net=Math.round(running*1000)/1000; // final running balance (after any baseline reset)
   var body=document.getElementById('reportBody');
   var title=isUnknown?'Unknown lot # — unlotted movements':('Lot #'+esc(String(lotKey)));
   body.innerHTML=''
@@ -20888,7 +20920,7 @@ function viewLotHistory(itemId, lotKey){
       +'<div style="color:var(--muted);font-size:13px"><b style="color:var(--ink)">'+esc(it.name)+'</b>'+(isUnknown?'':' only · the same lot # on another product is not shown here')+'</div></div>'
       +'<button class="btn" onclick="closeReportModal()" style="flex-shrink:0">Close</button>'
     +'</div>';
-  if(!recs.length){
+  if(!allRecs.length){
     body.innerHTML+='<div class="txn-empty" style="margin-top:20px"><p>No movements found for this '+(isUnknown?'product':'lot')+'.</p></div>';
   } else {
     var tile=function(label,val,color){ return '<div style="flex:1;min-width:110px;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:12px 14px"><div style="font-family:var(--mono);font-size:9px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted)">'+label+'</div><div style="font-size:20px;font-weight:700;margin-top:2px'+(color?';color:'+color:'')+'">'+val+'</div></div>'; };

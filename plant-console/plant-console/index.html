@@ -3115,6 +3115,28 @@ async function doDocumentsSync(incremental){
       } else if(status){status.textContent='Sync error: '+docsResult.error;}
       return;
     }
+    // Remove documents DELETED in QuickBooks since the last sync. A normal
+    // incremental fetch never returns a deleted invoice/bill, so without this
+    // a doc deleted in QuickBooks lingers in Plant Console forever. Read-only
+    // server lookup (QuickBooks Change Data Capture); we drop the matching
+    // qbDoc lines from our own copy here, before the push below. Never blocks
+    // the sync — any problem just means nothing is purged this round.
+    if(since){
+      try{
+        showSyncProgress(93,'Checking for deleted documents…');
+        var delRes=await fetch('/api/qb/deleted-docs?since='+encodeURIComponent(since),{cache:'no-store'});
+        if(delRes.ok){
+          var delJson=await delRes.json();
+          var delIds=(delJson&&delJson.deletedDocIds)||[];
+          if(delIds.length){
+            var delSet={}; delIds.forEach(function(d){ delSet[d]=true; });
+            var beforeLen=transactions.length;
+            transactions=transactions.filter(function(t){ return !(t&&t.qbDoc&&t.docId&&delSet[t.docId]); });
+            if(beforeLen!==transactions.length){ try{ _lotCache.key=''; }catch(e){} }
+          }
+        }
+      }catch(e){ /* deletion cleanup is best-effort; never block the sync */ }
+    }
     showSyncProgress(95,'Documents synced — recalculating…');
     recalcQuantities();
     showSyncProgress(100,'Sync complete');

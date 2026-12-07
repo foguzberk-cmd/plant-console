@@ -23004,8 +23004,9 @@ function _lotsData(){
     e.lots.forEach(function(l){
       var key=String(l.lot||'').trim(); if(!key) return; var K=key.toUpperCase();
       var q=Math.abs(Number(l.qty)||0);
-      if(!rec.lots[K]){ rec.lots[K]={lot:key,inQ:0,outQ:0}; rec.order.push(K); }
-      rec.lots[K][out?'outQ':'inQ']+=q; // By-product view keeps net (adjustments folded in)
+      if(!rec.lots[K]){ rec.lots[K]={lot:key,inQ:0,outQ:0,recv:0,ship:0,onhand:0}; rec.order.push(K); }
+      rec.lots[K][out?'outQ':'inQ']+=q; // legacy net (adjustments folded in)
+      if(!isAdj) rec.lots[K][out?'ship':'recv']+=q; // lifetime received / shipped per lot
       if(!byLot[K]){ byLot[K]={lot:key,recv:0,ship:0,products:{},shipTo:[]}; }
       var L=byLot[K];
       if(!isAdj) L[out?'ship':'recv']+=q; // lifetime received / shipped (adjustments excluded)
@@ -23021,11 +23022,14 @@ function _lotsData(){
   // adjustments AND any by-hand lot baseline (the "Lot breakdown set").
   Object.keys(gyro).forEach(function(id){
     var it=gyro[id], lnb; try{ lnb=_lotNetBreakdown(it); }catch(e){ return; }
+    var ri=itemRec(id); // ensure the By-product record exists (baseline-only items too)
     (lnb.rows||[]).forEach(function(r){
       var K=String(r.lot||'').trim().toUpperCase(); if(!K) return;
       if(!byLot[K]) byLot[K]={lot:r.lot,recv:0,ship:0,products:{},shipTo:[]};
       if(!byLot[K].products[id]) byLot[K].products[id]={it:it,recv:0,ship:0,onhand:0};
       byLot[K].products[id].onhand=r.net;
+      if(!ri.lots[K]){ ri.lots[K]={lot:r.lot,inQ:0,outQ:0,recv:0,ship:0,onhand:0}; ri.order.push(K); }
+      ri.lots[K].onhand=r.net;
     });
   });
   return {byItem:byItem,byLot:byLot};
@@ -23080,8 +23084,8 @@ function _lotsProdHtml(data,q,canEdit){
   var cards=[];
   Object.keys(data.byItem).forEach(function(id){
     var rec=data.byItem[id], it=rec.it; if(!it) return;
-    var rows=rec.order.map(function(K){ var r=rec.lots[K]; return {lot:r.lot,inQ:r.inQ,outQ:r.outQ,net:Math.round((r.inQ-r.outQ)*1000)/1000}; });
-    var lotsTotal=rows.reduce(function(a,r){return a+r.net;},0);
+    var rows=rec.order.map(function(K){ var r=rec.lots[K]; var oh=Math.round((Number(r.onhand)||0)*1000)/1000; var adj=Math.round((oh-((r.recv||0)-(r.ship||0)))*1000)/1000; return {lot:r.lot,recv:(r.recv||0),ship:(r.ship||0),adj:adj,net:oh}; });
+    var lotsTotal=Math.round(rows.reduce(function(a,r){return a+r.net;},0)*1000)/1000;
     var unknown=Math.round((rec.qb-lotsTotal)*1000)/1000;
     var nameHit=it.name.toLowerCase().indexOf(q)>=0;
     var lotHit=rows.some(function(r){return String(r.lot).toLowerCase().indexOf(q)>=0;});
@@ -23090,10 +23094,12 @@ function _lotsProdHtml(data,q,canEdit){
     if(_lotsAttnOnly && reconciled && !q) return; // attention view hides reconciled products (search overrides)
     var nmJs=_jsStrEsc(it.name);
     var lotRows=rows.map(function(r){
+      var emptied=Math.abs(r.net)<0.0005;
       return '<tr><td class="l" style="font-family:var(--mono);font-weight:700">'+esc(r.lot)+'</td>'
-        +'<td style="text-align:right;font-family:var(--mono)">'+fmtNum2(r.inQ)+'</td>'
-        +'<td style="text-align:right;font-family:var(--mono)">'+fmtNum2(r.outQ)+'</td>'
-        +'<td style="text-align:right;font-family:var(--mono);font-weight:800'+(Math.abs(r.net)<0.0005?';color:var(--muted)':'')+'">'+fmtNum2(r.net)+(Math.abs(r.net)<0.0005?' <span style="font-family:var(--mono);font-size:10px;background:#eef1f3;color:#55606b;border-radius:5px;padding:1px 6px">emptied</span>':'')+'</td>'
+        +'<td style="text-align:right;font-family:var(--mono);font-size:12.5px">'+fmtNum2(r.recv)+'</td>'
+        +'<td style="text-align:right;font-family:var(--mono);font-size:12.5px">'+fmtNum2(r.ship)+'</td>'
+        +'<td style="text-align:right;font-family:var(--mono);font-size:12.5px;color:'+(r.adj?(r.adj<0?'#c23b33':'#1a7a3c'):'var(--muted)')+'">'+(r.adj?((r.adj>0?'+':'')+fmtNum2(r.adj)):'—')+'</td>'
+        +'<td style="text-align:right;font-family:var(--mono);font-size:12.5px;font-weight:800'+(emptied?';color:var(--muted)':(r.net<0?';color:#c23b33':''))+'">'+fmtNum2(r.net)+(emptied?' <span style="font-family:var(--mono);font-size:10px;background:#eef1f3;color:#55606b;border-radius:5px;padding:1px 6px">emptied</span>':'')+'</td>'
         +'<td class="l" style="text-align:right"><a href="#" onclick="viewLotHistory(\''+esc(it.id)+'\',\''+_jsStrEsc(String(r.lot))+'\');return false" style="color:var(--cold);font-size:12px">View history ›</a></td></tr>';
     }).join('');
     var attn='';
@@ -23121,7 +23127,7 @@ function _lotsProdHtml(data,q,canEdit){
       ?'<span style="font-family:var(--mono);font-weight:700;padding:3px 10px;border-radius:999px;font-size:12px;background:#e7f4ec;color:var(--green)">Reconciled ✓</span>'
       :'<span style="font-family:var(--mono);font-weight:700;padding:3px 10px;border-radius:999px;font-size:12px;background:#fbeae2;color:var(--alert)">'+(unknown>0?'+':'−')+fmtNum2(Math.abs(unknown))+' lbs not tied to a lot</span>';
     var open=!!_lotsExpanded[it.id];
-    var body=(rows.length?'<table class="txn-table" style="width:100%"><thead><tr><th class="l">Lot #</th><th style="text-align:right">Received</th><th style="text-align:right">Shipped</th><th style="text-align:right">On hand</th><th></th></tr></thead><tbody>'+lotRows+'</tbody></table>':'<div style="padding:14px 18px;color:var(--muted);font-size:13px">No lots assigned yet.</div>')+attn+foot;
+    var body=(rows.length?'<table class="txn-table" style="width:100%"><thead><tr><th class="l">Lot #</th><th style="text-align:right;width:120px">Received</th><th style="text-align:right;width:120px">Shipped</th><th style="text-align:right;width:120px">Adjusted</th><th style="text-align:right;width:120px">On hand</th><th style="width:110px"></th></tr></thead><tbody>'+lotRows+'</tbody></table>':'<div style="padding:14px 18px;color:var(--muted);font-size:13px">No lots assigned yet.</div>')+attn+foot;
     cards.push({reconciled:reconciled,name:it.name,html:''
       +'<div class="card" style="background:var(--panel);border:1px solid var(--line);border-radius:14px;margin-bottom:16px;overflow:hidden">'
       +'<div onclick="_toggleLotCard(\''+esc(it.id)+'\')" title="'+(open?'Collapse':'Expand')+'" style="display:flex;justify-content:space-between;align-items:center;gap:16px;padding:15px 18px;cursor:pointer'+(open?';border-bottom:1px solid var(--line)':'')+'">'

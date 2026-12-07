@@ -1988,6 +1988,48 @@ async function fetchQBEntityById(entity, id, retry) {
   return data[entity] || null; // QB wraps the single record under its entity name, e.g. {"Customer": {...}}
 }
 
+// QuickBooks Change Data Capture (CDC) — the ONLY way an incremental sync can
+// learn about DELETED documents (Dec 2026). A normal query never returns a
+// deleted invoice/bill, so an incremental sync (which only drops the docIds it
+// receives back) can never remove one — the deleted doc lingers in Plant
+// Console forever. CDC returns every entity changed since a timestamp,
+// including deleted ones, which come back carrying status:"Deleted". We map
+// those to their docIds (e.g. "Invoice_123") so the caller can drop them.
+// changedSince must be within QuickBooks' 30-day CDC window; older/invalid
+// timestamps make QB error, which the caller treats as "nothing to purge".
+async function fetchQBDeletedDocIds(since, retry) {
+  if (!retry) await ensureFreshToken();
+  const entities = 'Invoice,Bill,SalesReceipt,CreditMemo,VendorCredit';
+  const reqPath = `/v3/company/${activeRealm}/cdc?entities=${entities}&changedSince=${encodeURIComponent(since)}&minorversion=75`;
+  const res = await httpsRequest({
+    hostname: 'quickbooks.api.intuit.com',
+    path: reqPath,
+    method: 'GET',
+    headers: { 'Authorization': 'Bearer ' + accessToken, 'Accept': 'application/json' }
+  });
+  if (res.status === 401) {
+    if (!retry) { const ok = await refreshAccessToken(); if (ok) return fetchQBDeletedDocIds(since, true); }
+    throw new Error('NEEDS_RECONNECT');
+  }
+  if (res.status !== 200) throw new Error('QB CDC error ' + res.status + ': ' + res.body);
+  const data = JSON.parse(res.body);
+  const deleted = [];
+  const cdc = (data && data.CDCResponse) || [];
+  cdc.forEach(block => {
+    const qrs = (block && block.QueryResponse) || [];
+    qrs.forEach(qr => {
+      ['Invoice', 'Bill', 'SalesReceipt', 'CreditMemo', 'VendorCredit'].forEach(ent => {
+        const arr = qr && qr[ent];
+        if (!Array.isArray(arr)) return;
+        arr.forEach(obj => {
+          if (obj && obj.Id != null && String(obj.status || '').toLowerCase() === 'deleted') deleted.push(ent + '_' + obj.Id);
+        });
+      });
+    });
+  });
+  return deleted;
+}
+
 // ===== QUICKBOOKS WRITES ===== Everything above this point only ever
 // READS from QuickBooks. This is the first function that WRITES to it —
 // creating a real Invoice from an Order in Plant Console, once someone has
@@ -3542,6 +3584,36 @@ self.addEventListener('fetch',e=>{
   // document doesn't have it (index beyond the current line count), or when
   // QuickBooks reports the whole document no longer exists. It can never drop a
   // line QuickBooks still has.
+  // Read-only: which QuickBooks documents were DELETED since ?since=<ISO ts>.
+  // The client calls this during an incremental sync and drops the matching
+  // qbDoc lines from its own copy before pushing — so a deleted invoice finally
+  // disappears from Plant Console, without a full re-pull (which OOMs the tab on
+  // large histories). Returns an empty list (not an error) when CDC can't be
+  // used — e.g. the timestamp is outside QuickBooks' 30-day window — so a sync
+  // is never blocked by it.
+  if (url.startsWith('/api/qb/deleted-docs') && req.method === 'GET') {
+    if (!requireAuth(req, res)) return;
+    const since = (queryParams.since || '').trim();
+    if (!since) { res.writeHead(400, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'since (ISO timestamp) is required' })); return; }
+    try {
+      if (!accessToken) await refreshAccessToken();
+      let deletedDocIds = [];
+      try { deletedDocIds = await fetchQBDeletedDocIds(since); }
+      catch (e) {
+        if (e.message === 'NEEDS_RECONNECT') { res.writeHead(401, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: e.message, needsReconnect: true })); return; }
+        // CDC window exceeded or other transient issue — don't block the sync.
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache, no-store' }); res.end(JSON.stringify({ success: true, since, deletedDocIds: [], note: 'cdc_unavailable: ' + e.message })); return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache, no-store' });
+      res.end(JSON.stringify({ success: true, since, deletedDocIds }));
+    } catch (err) {
+      const needsReconnect = err.message === 'NEEDS_RECONNECT';
+      res.writeHead(needsReconnect ? 401 : 500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: err.message, needsReconnect }));
+    }
+    return;
+  }
+
   if (url === '/api/data/clean-stale-txn-lines' && req.method === 'GET') {
     if (!requireAdmin(req, res)) return;
     try {

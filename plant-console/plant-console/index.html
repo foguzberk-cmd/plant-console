@@ -22142,10 +22142,12 @@ function openItemLots(itemId){
   var canEdit=hasPerm('editItems');
   var b=_lotNetBreakdown(it);
   // Pre-fill each lot with its CURRENT balance (net), so the editor opens
-  // showing the real breakdown instead of blanks. Sold-out lots (net 0) with no
-  // baseline are dropped; a baselined lot always shows even at 0.
-  var rows=b.rows.filter(function(r){ return Math.abs(r.net)>0.0005 || r.hasBase; })
-                 .map(function(r){ return {lot:r.lot, qty:String(r.net)}; });
+  // showing the real breakdown instead of blanks. Only lots that actually hold
+  // stock (net > 0) or are already baselined are shown; phantom over-shipped
+  // lots (negative net from old untidy history) are left out — you can't
+  // declare a negative on-hand, and the baseline wipes them on save anyway.
+  var rows=b.rows.filter(function(r){ return r.net>0.0005 || r.hasBase; })
+                 .map(function(r){ return {lot:r.lot, qty:String(Math.max(0,r.net))}; });
   if(!rows.length) rows.push({lot:'',qty:''});
   var ship=_lotShipments(it);
   var startSum=b.lotsTotal;
@@ -22863,27 +22865,28 @@ function _itemUnlottedCount(it){ return transactions.filter(function(t){ return 
 function _lotBaselineOf(itemId){
   var e=(itemLots||{})[itemId];
   if(!e || e.mode!=='baseline' || !Array.isArray(e.lots)) return null;
-  var map={};
-  e.lots.forEach(function(l){ var k=String(l.lot||'').trim().toUpperCase(); if(!k) return; map[k]={lot:l.lot,qty:Number(l.qty)||0,at:String(l.at||'')}; });
-  return map;
+  var map={}, at='';
+  e.lots.forEach(function(l){ var k=String(l.lot||'').trim().toUpperCase(); if(!k) return; var a=String(l.at||''); if(a>at) at=a; map[k]={lot:l.lot,qty:Number(l.qty)||0}; });
+  return {map:map, at:at}; // at = the whole-product cutoff date
 }
 function _lotNetBreakdown(it){
-  var base=_lotBaselineOf(it.id); // LOT -> {lot,qty,at} or null
+  var base=_lotBaselineOf(it.id); // {map:{LOT->{lot,qty}}, at} or null
   var rec={}, order=[];
-  function ensure(lot){ var k=String(lot).trim().toUpperCase(); if(!rec[k]){ rec[k]={lot:lot,inQty:0,outQty:0,base:(base&&base[k]?base[k].qty:0),hasBase:!!(base&&base[k])}; order.push(k); } return rec[k]; }
+  function ensure(lot){ var k=String(lot).trim().toUpperCase(); if(!rec[k]){ rec[k]={lot:lot,inQty:0,outQty:0,base:(base&&base.map[k]?base.map[k].qty:0),hasBase:!!(base&&base.map[k])}; order.push(k); } return rec[k]; }
   // Seed baseline lots first so a baseline lot with no later movement still shows.
-  if(base){ Object.keys(base).forEach(function(k){ ensure(base[k].lot); }); }
+  if(base){ Object.keys(base.map).forEach(function(k){ ensure(base.map[k].lot); }); }
   transactions.forEach(function(t){
     if(t.itemId!==it.id||!_lotTrackedTxn(t)) return;
+    var d=String(t.date||'');
+    // WHOLE-PRODUCT cutoff: once a baseline is set, EVERY movement on or before
+    // its date is summarized by the declared amounts — nothing before it is
+    // re-counted, for any lot. This is what wipes the old phantom negatives and
+    // the pre-baseline "Unknown lot #" noise. Only movements AFTER the baseline
+    // date catch the lots up.
+    if(base && base.at && d<=base.at) return;
     var e=_effectiveTxnLots(t); if(!e) return;
-    var sign=_txnSigned(t)<0?-1:1, d=String(t.date||'');
-    e.lots.forEach(function(l){
-      var k=String(l.lot).trim().toUpperCase();
-      // A baselined lot ignores movements on/before its baseline date — those
-      // are already rolled into the declared amount. Later ones catch it up.
-      if(base&&base[k]&&base[k].at&&d<=base[k].at) return;
-      var r=ensure(l.lot); var q=Math.abs(Number(l.qty)||0); if(sign>0) r.inQty+=q; else r.outQty+=q;
-    });
+    var sign=_txnSigned(t)<0?-1:1;
+    e.lots.forEach(function(l){ var r=ensure(l.lot); var q=Math.abs(Number(l.qty)||0); if(sign>0) r.inQty+=q; else r.outQty+=q; });
   });
   var rows=order.map(function(k){ var r=rec[k]; r.net=Math.round((r.base+r.inQty-r.outQty)*1000)/1000; return r; });
   var lotsTotal=rows.reduce(function(t,r){ return t+r.net; },0), qb=_itemQbQty(it);

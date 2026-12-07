@@ -23151,7 +23151,7 @@ function _lotsLotHtml(data,q){
   var CAP=150, capped=list.length>CAP; list=list.slice(0,CAP);
   var cards=list.map(function(L){
     var prodIds=Object.keys(L.products);
-    var prodHtml='<table class="txn-table" style="width:100%"><thead><tr><th class="l">Product</th><th style="text-align:right">Received</th><th style="text-align:right">Shipped</th><th style="text-align:right">Adjusted</th><th style="text-align:right">On hand</th></tr></thead><tbody>'
+    var prodHtml='<table class="txn-table" style="width:100%"><thead><tr><th class="l">Product</th><th style="text-align:right;width:120px">Received</th><th style="text-align:right;width:120px">Shipped</th><th style="text-align:right;width:120px">Adjusted</th><th style="text-align:right;width:120px">On hand</th></tr></thead><tbody>'
       +prodIds.map(function(id){ var p=L.products[id]; var padj=Number(p.adj)||0; var oh=Math.round((p.recv-p.ship+padj)*1000)/1000; return '<tr>'
         +'<td class="l" style="font-size:13px">'+esc(p.it?p.it.name:id)+'</td>'
         +'<td style="text-align:right;font-family:var(--mono);font-size:12.5px">'+fmtNum2(p.recv)+'</td>'
@@ -23162,7 +23162,7 @@ function _lotsLotHtml(data,q){
       +'</tbody></table>';
     var ships=L.shipTo.slice().sort(function(a,b){return String(b.date).localeCompare(String(a.date));});
     var shipHtml=ships.length?ships.slice(0,60).map(function(s){ return '<div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--line);font-size:13px"><span>'+esc(s.customer)+' <span style="font-family:var(--mono);color:var(--muted);font-size:11.5px">· '+esc(s.num||'—')+(s.date?' · '+esc(s.date):'')+'</span></span><span style="font-family:var(--mono);color:var(--muted)">'+fmtNum2(s.qty)+' lbs</span></div>'; }).join(''):'<div style="padding:7px 0;color:var(--muted);font-size:12.5px">Nothing shipped from this lot yet.</div>';
-    var stat=function(l,n){ return '<div style="text-align:right"><div style="font-family:var(--mono);font-size:9px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted)">'+l+'</div><div style="font-family:var(--mono);font-size:17px;font-weight:800">'+fmtNum2(n)+'</div></div>'; };
+    var stat=function(l,n,c){ return '<div style="width:104px;flex-shrink:0;text-align:right"><div style="font-family:var(--mono);font-size:9px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted)">'+l+'</div><div style="font-family:var(--mono);font-size:17px;font-weight:800'+(c?';color:'+c:'')+'">'+fmtNum2(n)+'</div></div>'; };
     var open=!!_lotsLotExpanded[L.K];
     var body='<div style="padding:12px 18px 2px;font-family:var(--mono);font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted)">Products in this lot'+(prodIds.length>1?' <span style="text-transform:none;letter-spacing:0;color:#9aa0a6">(one lot, '+prodIds.length+' products)</span>':'')+'</div>'
       +'<div style="padding:0 18px 8px">'+prodHtml+'</div>'
@@ -23174,7 +23174,7 @@ function _lotsLotHtml(data,q){
           +'<span style="display:inline-block;flex-shrink:0;width:13px;color:var(--muted);transition:transform .15s;transform:rotate('+(open?'90deg':'0deg')+')">&#9656;</span>'
           +'<div><div style="font-family:var(--mono);font-size:9px;letter-spacing:.12em;text-transform:uppercase;color:var(--cold);font-weight:600">Lot number</div><div style="font-family:var(--mono);font-size:19px;font-weight:800">'+esc(L.lot)+'</div></div>'
         +'</div>'
-        +'<div style="display:flex;gap:24px">'+stat('Received',L.recv)+stat('Shipped',L.ship)+stat('Adjusted',L.adj)+stat('On hand',L.onhand)+'</div>'
+        +'<div style="display:flex;gap:12px">'+stat('Received',L.recv)+stat('Shipped',L.ship)+stat('Adjusted',L.adj,L.adj<0?'#c23b33':(L.adj>0?'#1a7a3c':''))+stat('On hand',L.onhand,L.onhand<0?'#c23b33':'')+'</div>'
       +'</div>'
       +'<div style="display:'+(open?'block':'none')+'">'+body+'</div>'
       +'</div>';

@@ -3980,6 +3980,11 @@ self.addEventListener('fetch',e=>{
     const itemId = decodeURIComponent(url.slice('/api/items/'.length, -'/lots'.length));
     try {
       const body = JSON.parse((await readRequestBody(req)) || '{}');
+      // mode:'baseline' (Dec 2026) — the lot amounts are a declared breakdown of
+      // the current on-hand as of today; the client replays later movements on
+      // top. Validation is then a simple split check (sum <= on-hand), not the
+      // order-shipment model the legacy assign flow used.
+      const mode = body.mode === 'baseline' ? 'baseline' : null;
       const merged = {};
       (Array.isArray(body.lots) ? body.lots : []).forEach(l => {
         const lot = String((l && l.lot) || '').trim().slice(0, 60); const qty = Number(l && l.qty);
@@ -4002,19 +4007,29 @@ self.addEventListener('fetch',e=>{
       // is always allowed, so existing mistakes can be corrected step by step.
       {
         const shared = await readSharedData();
-        const plain = n => { n = String(n || '').trim().toUpperCase(); return n.indexOf(':') >= 0 ? n.slice(n.lastIndexOf(':') + 1).trim() : n; };
-        const num = v => { const m = String(v || '').replace(/,/g, '').match(/-?\d+(\.\d+)?/); return m ? Number(m[0]) : 0; };
-        const itemName = plain(theItem.name);
-        const shippedSince = (lot, at) => {
-          let t = 0;
-          (shared.orders || []).forEach(o => { if (!o || !o.shipped) return; if (at && String(o.date || '') < at) return;
-            (o.lines || []).forEach(l => { if (l && l.lot && String(l.lot).trim().toUpperCase() === String(lot).trim().toUpperCase() && plain(l.product) === itemName) { const n = num(l.finalCount); if (n > 0) t += n; } }); });
-          return t;
-        };
-        const netOf = list => (list || []).reduce((t, l) => t + Number(l.qty || 0) - shippedSince(l.lot, l.at), 0);
         const qbQty = Number(theItem.qbQty != null && theItem.qbQty !== '' ? theItem.qbQty : theItem.qty) || 0;
-        const newNet = netOf(lots);
-        const oldNet = netOf((((shared.itemLots || {})[itemId]) || {}).lots);
+        let newNet, oldNet;
+        if (mode === 'baseline') {
+          // Baseline: a plain split of the on-hand. Sum of the lot amounts may
+          // not exceed the on-hand quantity (lowering an already-over product is
+          // still allowed, so mistakes can be corrected step by step).
+          const sumOf = list => (list || []).reduce((t, l) => t + Number(l.qty || 0), 0);
+          newNet = sumOf(lots);
+          oldNet = sumOf((((shared.itemLots || {})[itemId]) || {}).lots);
+        } else {
+          const plain = n => { n = String(n || '').trim().toUpperCase(); return n.indexOf(':') >= 0 ? n.slice(n.lastIndexOf(':') + 1).trim() : n; };
+          const num = v => { const m = String(v || '').replace(/,/g, '').match(/-?\d+(\.\d+)?/); return m ? Number(m[0]) : 0; };
+          const itemName = plain(theItem.name);
+          const shippedSince = (lot, at) => {
+            let t = 0;
+            (shared.orders || []).forEach(o => { if (!o || !o.shipped) return; if (at && String(o.date || '') < at) return;
+              (o.lines || []).forEach(l => { if (l && l.lot && String(l.lot).trim().toUpperCase() === String(lot).trim().toUpperCase() && plain(l.product) === itemName) { const n = num(l.finalCount); if (n > 0) t += n; } }); });
+            return t;
+          };
+          const netOf = list => (list || []).reduce((t, l) => t + Number(l.qty || 0) - shippedSince(l.lot, l.at), 0);
+          newNet = netOf(lots);
+          oldNet = netOf((((shared.itemLots || {})[itemId]) || {}).lots);
+        }
         if (newNet > qbQty + 0.0005 && newNet > oldNet + 0.0005) {
           res.writeHead(400, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: 'The lots total (' + (Math.round(newNet * 100) / 100) + ') can\'t be more than the inventory (' + (Math.round(qbQty * 100) / 100) + '). Lower the lot amounts by ' + (Math.round((newNet - qbQty) * 100) / 100) + '.' }));
@@ -4024,7 +4039,7 @@ self.addEventListener('fetch',e=>{
       let saved = null;
       await updateSharedData(async (current) => {
         const all = Object.assign({}, current.itemLots || {});
-        all[itemId] = { lots, updatedAt: new Date().toISOString(), by: session.name || session.email || '' };
+        all[itemId] = Object.assign({ lots, updatedAt: new Date().toISOString(), by: session.name || session.email || '' }, mode ? { mode } : {});
         saved = all[itemId];
         return { data: Object.assign({}, current, { itemLots: all }) };
       });

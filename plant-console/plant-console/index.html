@@ -22944,6 +22944,7 @@ var _lotsMode='prod';      // 'prod' | 'lot'
 var _lotsSearch='';
 var _lotsAttnOnly=true;    // product view: show only products with a gap by default
 var _lotsLotFilter='';     // '' | 'onhand' | 'empty' (lot view)
+var _lotsLotSort='lotDesc'; // lot view sort: lotDesc | lotAsc | onhandDesc | onhandAsc
 var _lotsExpanded={};      // product view: item id -> true when its card is open (default collapsed)
 var _lotsLotExpanded={};   // lot view: lot key -> true when its card is open (default collapsed)
 
@@ -22997,6 +22998,12 @@ function renderLotsView(){
     +'<div class="txn-toolbar" style="gap:10px">'
       +'<input id="lotsSearch" value="'+esc(_lotsSearch)+'" oninput="_lotsOnSearch(this.value)" placeholder="'+(isProd?'Search a product or lot #…':'Search a lot #, product, or customer…')+'" style="flex:1;min-width:240px;padding:9px 13px;border:1.5px solid var(--line);border-radius:10px;font-size:13px;background:var(--panel);color:var(--ink);outline:none"/>'
       +chips
+      +(!isProd?(function(){ var sel=function(v){ return _lotsLotSort===v?' selected':''; }; return '<select onchange="_setLotsLotSort(this.value)" title="Sort lots" style="padding:7px 10px;border:1.5px solid var(--line);border-radius:10px;font-size:12.5px;background:var(--panel);color:var(--ink);outline:none;cursor:pointer">'
+        +'<option value="lotDesc"'+sel('lotDesc')+'>Lot # (high → low)</option>'
+        +'<option value="lotAsc"'+sel('lotAsc')+'>Lot # (low → high)</option>'
+        +'<option value="onhandDesc"'+sel('onhandDesc')+'>On hand (most first)</option>'
+        +'<option value="onhandAsc"'+sel('onhandAsc')+'>On hand (least first)</option>'
+        +'</select>'; })():'')
       +'<span style="display:inline-flex;gap:6px"><button class="btn btn-sm" onclick="_expandAllLots(true)" title="Open every card">Expand all</button><button class="btn btn-sm" onclick="_expandAllLots(false)" title="Close every card">Collapse all</button></span>'
     +'</div>'
     +'<div id="lotsBody"></div>';
@@ -23006,6 +23013,8 @@ function renderLotsView(){
 function _setLotsMode(m){ _lotsMode=m; renderLotsView(); }
 function _setLotsAttn(v){ _lotsAttnOnly=v; renderLotsView(); }
 function _setLotsLotFilter(f){ _lotsLotFilter=f; renderLotsView(); }
+function _setLotsLotSort(s){ _lotsLotSort=s; _renderLotsBody(); }
+window._setLotsLotSort=_setLotsLotSort;
 function _toggleLotCard(id){ _lotsExpanded[id]=!_lotsExpanded[id]; _renderLotsBody(); }
 function _toggleLotLotCard(k){ _lotsLotExpanded[k]=!_lotsLotExpanded[k]; _renderLotsBody(); }
 function _expandAllLots(v){ try{ var d=_lotsData(); if(_lotsMode==='prod') Object.keys(d.byItem).forEach(function(id){ _lotsExpanded[id]=!!v; }); else Object.keys(d.byLot).forEach(function(k){ _lotsLotExpanded[k]=!!v; }); }catch(e){} _renderLotsBody(); }
@@ -23096,7 +23105,14 @@ function _lotsLotHtml(data,q){
     }
     return true;
   });
-  list.sort(function(a,b){ return String(b.lot).localeCompare(String(a.lot),undefined,{numeric:true}); });
+  var _byLotNum=function(a,b){ return String(a.lot).localeCompare(String(b.lot),undefined,{numeric:true}); };
+  var _sorters={
+    lotDesc:function(a,b){ return _byLotNum(b,a); },
+    lotAsc:function(a,b){ return _byLotNum(a,b); },
+    onhandDesc:function(a,b){ return (b.onhand-a.onhand) || _byLotNum(b,a); },
+    onhandAsc:function(a,b){ return (a.onhand-b.onhand) || _byLotNum(a,b); }
+  };
+  list.sort(_sorters[_lotsLotSort]||_sorters.lotDesc);
   if(!list.length) return '<div class="txn-empty" style="margin-top:20px"><p>No lots match.</p></div>';
   var CAP=150, capped=list.length>CAP; list=list.slice(0,CAP);
   var cards=list.map(function(L){

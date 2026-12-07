@@ -22945,6 +22945,7 @@ var _lotsSearch='';
 var _lotsAttnOnly=true;    // product view: show only products with a gap by default
 var _lotsLotFilter='';     // '' | 'onhand' | 'empty' (lot view)
 var _lotsExpanded={};      // product view: item id -> true when its card is open (default collapsed)
+var _lotsLotExpanded={};   // lot view: lot key -> true when its card is open (default collapsed)
 
 function _lotDeptOf(it){ var g=String(it&&it.groupName||''); return /su[cjk]uk/i.test(g)?'sujuk':(/gyro/i.test(g)?'gyro':''); }
 // Best-effort customer/vendor name from a movement's description.
@@ -22996,7 +22997,7 @@ function renderLotsView(){
     +'<div class="txn-toolbar" style="gap:10px">'
       +'<input id="lotsSearch" value="'+esc(_lotsSearch)+'" oninput="_lotsOnSearch(this.value)" placeholder="'+(isProd?'Search a product or lot #…':'Search a lot #, product, or customer…')+'" style="flex:1;min-width:240px;padding:9px 13px;border:1.5px solid var(--line);border-radius:10px;font-size:13px;background:var(--panel);color:var(--ink);outline:none"/>'
       +chips
-      +(isProd?'<span style="display:inline-flex;gap:6px"><button class="btn btn-sm" onclick="_expandAllLots(true)" title="Open every product card">Expand all</button><button class="btn btn-sm" onclick="_expandAllLots(false)" title="Close every product card">Collapse all</button></span>':'')
+      +'<span style="display:inline-flex;gap:6px"><button class="btn btn-sm" onclick="_expandAllLots(true)" title="Open every card">Expand all</button><button class="btn btn-sm" onclick="_expandAllLots(false)" title="Close every card">Collapse all</button></span>'
     +'</div>'
     +'<div id="lotsBody"></div>';
   var s=document.getElementById('lotsSearch'); if(s){ s.focus(); s.setSelectionRange(s.value.length,s.value.length); }
@@ -23006,8 +23007,9 @@ function _setLotsMode(m){ _lotsMode=m; renderLotsView(); }
 function _setLotsAttn(v){ _lotsAttnOnly=v; renderLotsView(); }
 function _setLotsLotFilter(f){ _lotsLotFilter=f; renderLotsView(); }
 function _toggleLotCard(id){ _lotsExpanded[id]=!_lotsExpanded[id]; _renderLotsBody(); }
-function _expandAllLots(v){ try{ var d=_lotsData(); Object.keys(d.byItem).forEach(function(id){ _lotsExpanded[id]=!!v; }); }catch(e){} _renderLotsBody(); }
-window._toggleLotCard=_toggleLotCard; window._expandAllLots=_expandAllLots;
+function _toggleLotLotCard(k){ _lotsLotExpanded[k]=!_lotsLotExpanded[k]; _renderLotsBody(); }
+function _expandAllLots(v){ try{ var d=_lotsData(); if(_lotsMode==='prod') Object.keys(d.byItem).forEach(function(id){ _lotsExpanded[id]=!!v; }); else Object.keys(d.byLot).forEach(function(k){ _lotsLotExpanded[k]=!!v; }); }catch(e){} _renderLotsBody(); }
+window._toggleLotCard=_toggleLotCard; window._toggleLotLotCard=_toggleLotLotCard; window._expandAllLots=_expandAllLots;
 function _syncLotChips(){ document.querySelectorAll('#view .chip').forEach(function(c){ c.classList.remove('on'); }); }
 function _lotsOnSearch(v){ _lotsSearch=v; _renderLotsBody(); }
 function _renderLotsBody(){
@@ -23103,15 +23105,20 @@ function _lotsLotHtml(data,q){
     var ships=L.shipTo.slice().sort(function(a,b){return String(b.date).localeCompare(String(a.date));});
     var shipHtml=ships.length?ships.slice(0,60).map(function(s){ return '<div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--line);font-size:13px"><span>'+esc(s.customer)+' <span style="font-family:var(--mono);color:var(--muted);font-size:11.5px">· '+esc(s.num||'—')+(s.date?' · '+esc(s.date):'')+'</span></span><span style="font-family:var(--mono);color:var(--muted)">'+fmtNum2(s.qty)+' lbs</span></div>'; }).join(''):'<div style="padding:7px 0;color:var(--muted);font-size:12.5px">Nothing shipped from this lot yet.</div>';
     var stat=function(l,n){ return '<div style="text-align:right"><div style="font-family:var(--mono);font-size:9px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted)">'+l+'</div><div style="font-family:var(--mono);font-size:17px;font-weight:800">'+fmtNum2(n)+'</div></div>'; };
-    return '<div class="card" style="background:var(--panel);border:1px solid var(--line);border-radius:14px;margin-bottom:14px;overflow:hidden">'
-      +'<div style="display:flex;justify-content:space-between;align-items:center;gap:16px;padding:14px 18px;border-bottom:1px solid var(--line);background:#fbfbfa">'
-        +'<div><div style="font-family:var(--mono);font-size:9px;letter-spacing:.12em;text-transform:uppercase;color:var(--cold);font-weight:600">Lot number</div><div style="font-family:var(--mono);font-size:19px;font-weight:800">'+esc(L.lot)+'</div></div>'
-        +'<div style="display:flex;gap:24px">'+stat('Received',L.recv)+stat('Shipped',L.ship)+stat('On hand',L.onhand)+'</div>'
-      +'</div>'
-      +'<div style="padding:12px 18px 2px;font-family:var(--mono);font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted)">Products in this lot'+(prodIds.length>1?' <span style="text-transform:none;letter-spacing:0;color:#9aa0a6">(one lot, '+prodIds.length+' products)</span>':'')+'</div>'
+    var open=!!_lotsLotExpanded[L.K];
+    var body='<div style="padding:12px 18px 2px;font-family:var(--mono);font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted)">Products in this lot'+(prodIds.length>1?' <span style="text-transform:none;letter-spacing:0;color:#9aa0a6">(one lot, '+prodIds.length+' products)</span>':'')+'</div>'
       +'<div style="padding:0 18px 8px">'+prodHtml+'</div>'
       +'<div style="padding:8px 18px 2px;font-family:var(--mono);font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted)">Shipped to</div>'
-      +'<div style="padding:0 18px 12px">'+shipHtml+'</div>'
+      +'<div style="padding:0 18px 12px">'+shipHtml+'</div>';
+    return '<div class="card" style="background:var(--panel);border:1px solid var(--line);border-radius:14px;margin-bottom:14px;overflow:hidden">'
+      +'<div onclick="_toggleLotLotCard(\''+_jsStrEsc(L.K)+'\')" title="'+(open?'Collapse':'Expand')+'" style="display:flex;justify-content:space-between;align-items:center;gap:16px;padding:14px 18px;background:#fbfbfa;cursor:pointer'+(open?';border-bottom:1px solid var(--line)':'')+'">'
+        +'<div style="display:flex;align-items:center;gap:12px;min-width:0">'
+          +'<span style="display:inline-block;flex-shrink:0;width:13px;color:var(--muted);transition:transform .15s;transform:rotate('+(open?'90deg':'0deg')+')">&#9656;</span>'
+          +'<div><div style="font-family:var(--mono);font-size:9px;letter-spacing:.12em;text-transform:uppercase;color:var(--cold);font-weight:600">Lot number</div><div style="font-family:var(--mono);font-size:19px;font-weight:800">'+esc(L.lot)+'</div></div>'
+        +'</div>'
+        +'<div style="display:flex;gap:24px">'+stat('Received',L.recv)+stat('Shipped',L.ship)+stat('On hand',L.onhand)+'</div>'
+      +'</div>'
+      +'<div style="display:'+(open?'block':'none')+'">'+body+'</div>'
       +'</div>';
   }).join('');
   return cards+(capped?'<div style="padding:12px;text-align:center;font-family:var(--mono);font-size:11px;color:var(--muted)">Showing first '+CAP+' lots — search to narrow.</div>':'');

@@ -20504,12 +20504,17 @@ function openInvoiceLotEditor(docId){
   bg.onclick=function(ev){ if(ev.target===bg) bg.remove(); };
   function countNote(t){
     if(t.type!=='adjustment') return '';
+    var it=_txnItem(t);
+    var onhand=it?_itemQbQty(it):undefined;      // product's TOTAL on hand now (reliable, from QB)
     var q=Number(t.qty||0);
     var onRec=(t.onRecord!==undefined)?Number(t.onRecord):(t.onRecordAtCount!==undefined?Number(t.onRecordAtCount):undefined);
     var cnt=(t.physicalCount!==undefined)?Number(t.physicalCount):(onRec!==undefined?onRec+q:undefined);
     var ax=(t.physicalCount===undefined)?'≈':'';
-    if(cnt===undefined) return '';
-    return '<div style="font-size:11px;color:var(--muted);font-family:var(--mono);margin-top:2px">on record '+ax+fmtNum2(onRec)+' lbs → counted '+ax+'<b style="color:var(--ink)">'+fmtNum2(cnt)+' lbs</b> · difference '+(q>=0?'+':'')+fmtNum2(q)+'</div>';
+    var parts=[];
+    if(onhand!==undefined) parts.push('product on hand now <b style="color:var(--ink)">'+fmtNum2(onhand)+' lbs</b>');
+    parts.push('this count '+(q>=0?'+':'')+fmtNum2(q)+' lbs');
+    if(cnt!==undefined) parts.push('counted '+ax+fmtNum2(cnt)+' lbs');
+    return '<div style="font-size:11px;color:var(--muted);font-family:var(--mono);margin-top:3px;line-height:1.5">'+parts.join(' &nbsp;·&nbsp; ')+'</div>';
   }
   function lineSum(st){ return st.rows.reduce(function(a,r){ var q=Number(r.qty); return a+(isNaN(q)?0:q); },0); }
   function lineHtml(st,li){
@@ -22802,6 +22807,13 @@ function _effectiveTxnLots(t){
 }
 function _txnNeedsLot(t){
   if(!_lotTrackedTxn(t)||_effectiveTxnLots(t)) return false;
+  // Physical counts (QB Inventory Adjustments) land on the MAIN PRODUCT total,
+  // not the lot breakdown (Dec 2026, per Fikret). They adjust the product's
+  // on-hand and never demand a lot # — any unassigned amount simply sits in
+  // "Unknown lot #" until the lots are adjusted MANUALLY from the product's
+  // Lots editor. So a count is never flagged as "needs lot #". (It can still be
+  // given a lot by hand via Edit lot # — this only stops the forced nag.)
+  if(t.type==='adjustment') return false;
   var d=String(t.date||''); if(d<LOT_TRACKING_START) return false;
   var b=_lotCacheFresh().baseline[t.itemId];
   return !(b && d<b); // dated before the product's latest inventory adjustment → no longer needed

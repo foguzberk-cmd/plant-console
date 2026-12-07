@@ -791,13 +791,11 @@
       <div class="form-group"><label>Time</label><input type="time" id="t-time" step="60"/></div>
       <div class="form-group"><label>Transaction type</label>
         <select id="t-type" onchange="onTxnTypeChange()">
-          <option value="opening">Opening Count — physical count on hand</option>
-          <option value="receive">Receive</option>
+          <!-- Transfer only (Dec 2026): receives, shipments, counts etc. all come
+               from QuickBooks — a manual one on PC would be a ghost / double-count.
+               Transfer (cooler → cooler) is the one movement QuickBooks doesn't
+               track, so it's the only type you can create here. -->
           <option value="transfer">Transfer</option>
-          <option value="production">Production</option>
-          <option value="shipment">Shipment</option>
-          <option value="return">Return</option>
-          <option value="adjustment">Physical Count</option>
         </select>
       </div>
 
@@ -20503,8 +20501,7 @@ function toggleItemMenu(e,itemId){
   menu.className='txn-menu';
   menu.style.cssText='position:fixed;top:'+(rect.bottom+4)+'px;left:'+(rect.left-160)+'px;background:var(--panel);border:1.5px solid var(--line);border-radius:10px;box-shadow:0 8px 30px rgba(0,0,0,.18);z-index:9999;min-width:190px;overflow:hidden';
   menu.innerHTML=''
-    +'<button onclick="newTxnForItem(\''+itemId+'\',\'receive\')" style="display:flex;align-items:center;gap:10px;width:100%;padding:11px 16px;border:none;background:none;cursor:pointer;font-family:var(--sans);font-size:13px;color:var(--ink);text-align:left"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:15px;height:15px;stroke:#0f6e40"><path d="M12 5v14M5 12h14"/></svg>New transaction</button>'
-    +'<button onclick="newTxnForItem(\''+itemId+'\',\'opening\')" style="display:flex;align-items:center;gap:10px;width:100%;padding:11px 16px;border:none;border-top:1px solid var(--line);background:none;cursor:pointer;font-family:var(--sans);font-size:13px;color:var(--ink);text-align:left"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:15px;height:15px;stroke:var(--brand)"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>Set opening count</button>'
+    +'<button onclick="newTxnForItem(\''+itemId+'\',\'transfer\')" style="display:flex;align-items:center;gap:10px;width:100%;padding:11px 16px;border:none;background:none;cursor:pointer;font-family:var(--sans);font-size:13px;color:var(--ink);text-align:left"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:15px;height:15px;stroke:#0f6e40"><path d="M12 5v14M5 12h14"/></svg>New transfer</button>'
     +'<button onclick="viewItemHistory(\''+itemId+'\')" style="display:flex;align-items:center;gap:10px;width:100%;padding:11px 16px;border:none;border-top:1px solid var(--line);background:none;cursor:pointer;font-family:var(--sans);font-size:13px;color:var(--ink);text-align:left"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:15px;height:15px;stroke:var(--cold)"><path d="M12 8v4l3 3M3.05 11a9 9 0 1 1 .5 4"/><path d="M3 4v5h5"/></svg>View history</button>';
   document.body.appendChild(menu);
 }

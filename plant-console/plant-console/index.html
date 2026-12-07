@@ -23110,15 +23110,25 @@ function _lotsProdHtml(data,q,canEdit){
       attn='<div style="padding:14px 18px;background:#fdf6ee;border-top:1px solid #efd9b8">'
         +'<div style="font-weight:700;color:var(--alert);font-size:13px;margin-bottom:3px">⚠ '+fmtNum2(Math.abs(fixNet))+' lbs moved without a lot # ('+rec.unlotted.length+' line'+(rec.unlotted.length!==1?'s':'')+')</div>'
         +'<div style="color:#8a6a3a;font-size:12px;margin-bottom:10px">Enter the lot each came from and the gap closes. Lots normally come in automatically when an order is picked.</div>'
+        +'<table class="txn-table" style="width:100%;background:transparent"><thead><tr>'
+          +'<th style="text-align:center;width:120px">Date</th>'
+          +'<th style="text-align:center;width:120px">Invoice #</th>'
+          +'<th class="l">Customer</th>'
+          +'<th style="text-align:right;width:100px">Qty</th>'
+          +'<th style="width:160px">Lot #</th>'
+        +'</tr></thead><tbody>'
         +sorted.slice(0,40).map(function(t){
           var out=_txnSigned(t)<0;
           var box=canEdit?('<input placeholder="Lot #…" autocomplete="off" onchange="_saveLotCell(this,\''+_jsStrEsc(t.id)+'\')" style="width:140px;padding:5px 8px;border:1.5px solid var(--line);border-radius:7px;font-size:12px;font-family:var(--mono);background:#fff;color:var(--ink);outline:none">'):'<span style="color:#c4512c;font-size:11px;font-weight:700">needs lot #</span>';
-          return '<div style="display:flex;align-items:center;gap:10px;padding:7px 0;border-top:1px dashed #e8cfa6;font-size:13px;flex-wrap:wrap">'
-            +'<span style="font-family:var(--mono);color:var(--cold);font-weight:700;min-width:92px">'+esc(t.num||'—')+'</span>'
-            +'<span style="flex:1;min-width:120px">'+esc(_lotTxnCustomer(t))+' <span style="color:var(--muted);font-size:11px">· '+(TXN_TYPES[t.type]||t.type)+(t.date?' · '+esc(t.date):'')+'</span></span>'
-            +'<span style="font-family:var(--mono);font-weight:700;min-width:84px;text-align:right;color:'+(out?'#c23b33':'#1a7a3c')+'">'+(out?'−':'+')+fmtNum2(Math.abs(Number(t.qty)||0))+' lbs</span>'
-            +box+'</div>';
+          return '<tr>'
+            +'<td style="text-align:center;font-family:var(--mono);font-size:12px;color:var(--muted)">'+esc(t.date||'—')+'</td>'
+            +'<td style="text-align:center;font-family:var(--mono);font-size:12px;color:var(--cold);font-weight:700">'+esc(t.num||'—')+'</td>'
+            +'<td class="l" style="font-size:12.5px">'+esc(_lotTxnCustomer(t))+' <span style="color:var(--muted);font-size:11px">· '+(TXN_TYPES[t.type]||t.type)+'</span></td>'
+            +'<td style="text-align:right;font-family:var(--mono);font-size:12px;font-weight:700;color:'+(out?'#c23b33':'#1a7a3c')+'">'+(out?'−':'+')+fmtNum2(Math.abs(Number(t.qty)||0))+'</td>'
+            +'<td>'+box+'</td>'
+            +'</tr>';
         }).join('')
+        +'</tbody></table>'
         +(sorted.length>40?'<div style="font-size:11px;color:var(--muted);margin-top:8px">+ '+(sorted.length-40)+' more — search to narrow.</div>':'')
         +'</div>';
     }

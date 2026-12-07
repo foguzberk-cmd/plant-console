@@ -3641,6 +3641,54 @@ self.addEventListener('fetch',e=>{
         return;
       }
 
+      // ?purgeDocNumber=<docNumber> — remove EVERY Plant Console row carrying
+      // that document number (QuickBooks-sourced AND stale non-qbDoc orphan
+      // copies), but ONLY after confirming with QuickBooks that no document
+      // with that number still exists there. This is the catch-all for a doc
+      // deleted in QuickBooks that an incremental sync could never see (the CDC
+      // path only catches deletions AFTER it was added). Add &dry=1 to preview.
+      const purgeNum = (queryParams.purgeDocNumber || '').trim();
+      if (purgeNum) {
+        const dry = (queryParams.dry || '') === '1';
+        const matching = transactions.filter(t => t && docNumOf(t.num) === purgeNum);
+        if (!matching.length) {
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache, no-store' });
+          res.end(JSON.stringify({ purged: false, docNumber: purgeNum, rowsFound: 0, message: 'No Plant Console rows carry that number.' }, null, 2));
+          return;
+        }
+        const prefixMap = { INV: 'Invoice', BILL: 'Bill', SR: 'SalesReceipt', CM: 'CreditMemo', VC: 'VendorCredit', ADJ: 'InventoryAdjustment' };
+        const entities = new Set();
+        matching.forEach(t => {
+          if (t.qbDocType) entities.add(t.qbDocType);
+          else { const m = String(t.num || '').match(/^([A-Za-z]+)-/); if (m && prefixMap[m[1].toUpperCase()]) entities.add(prefixMap[m[1].toUpperCase()]); }
+        });
+        await ensureFreshToken();
+        let existsInQB = false; const checked = [];
+        for (const ent of entities) {
+          if (ent === 'InventoryAdjustment') {
+            const ids = Array.from(new Set(matching.filter(t => t.qbDoc && t.docId).map(t => t.docId.slice(t.docId.indexOf('_') + 1)).filter(Boolean)));
+            for (const id of ids) { try { const d = await fetchQBEntityById(ent, id); checked.push({ entity: ent, id, exists: !!d }); if (d) existsInQB = true; } catch (e) { checked.push({ entity: ent, id, error: e.message }); } }
+            continue;
+          }
+          try {
+            const q = `SELECT Id, DocNumber FROM ${ent} WHERE DocNumber = '${purgeNum.replace(/'/g, "\\'")}'`;
+            const r = await httpsRequest({ hostname: 'quickbooks.api.intuit.com', path: `/v3/company/${activeRealm}/query?query=${encodeURIComponent(q)}&minorversion=75`, method: 'GET', headers: { 'Authorization': 'Bearer ' + accessToken, 'Accept': 'application/json' } });
+            if (r.status === 200) { const found = ((JSON.parse(r.body).QueryResponse || {})[ent] || []); checked.push({ entity: ent, foundInQB: found.length }); if (found.length) existsInQB = true; }
+            else checked.push({ entity: ent, error: 'QB ' + r.status });
+          } catch (e) { checked.push({ entity: ent, error: e.message }); }
+        }
+        if (existsInQB) {
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache, no-store' });
+          res.end(JSON.stringify({ purged: false, docNumber: purgeNum, reason: 'A document with this number still exists in QuickBooks — not removed.', checked }, null, 2));
+          return;
+        }
+        const removeSet = new Set(matching.map(t => t.id));
+        if (!dry) { const kept = transactions.filter(t => !(t && removeSet.has(t.id))); await writeItemsTxnData({ items: itemsTxn.items || [], transactions: kept }); }
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache, no-store' });
+        res.end(JSON.stringify({ purged: !dry, dryRun: dry, docNumber: purgeNum, rowsRemoved: dry ? 0 : removeSet.size, rows: matching.map(t => ({ id: t.id, qbDoc: !!t.qbDoc, docId: t.docId, type: t.type, qty: t.qty, num: t.num })), checked }, null, 2));
+        return;
+      }
+
       // ?dedupe=editcopies — remove stale NON-QuickBooks copies of QuickBooks
       // documents (the actual cause of the doubled invoices). Editing a synced
       // bill in the document modal used to rewrite its lines as manual

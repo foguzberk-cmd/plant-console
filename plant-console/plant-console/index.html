@@ -20601,9 +20601,11 @@ function toggleItemMenu(e,itemId){
   var menu=document.createElement('div');
   menu.className='txn-menu';
   menu.style.cssText='position:fixed;top:'+(rect.bottom+4)+'px;left:'+(rect.left-160)+'px;background:var(--panel);border:1.5px solid var(--line);border-radius:10px;box-shadow:0 8px 30px rgba(0,0,0,.18);z-index:9999;min-width:190px;overflow:hidden';
+  var _it=_itemById(itemId);
   menu.innerHTML=''
     +'<button onclick="newTxnForItem(\''+itemId+'\',\'transfer\')" style="display:flex;align-items:center;gap:10px;width:100%;padding:11px 16px;border:none;background:none;cursor:pointer;font-family:var(--sans);font-size:13px;color:var(--ink);text-align:left"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:15px;height:15px;stroke:#0f6e40"><path d="M12 5v14M5 12h14"/></svg>New transfer</button>'
-    +'<button onclick="viewItemHistory(\''+itemId+'\')" style="display:flex;align-items:center;gap:10px;width:100%;padding:11px 16px;border:none;border-top:1px solid var(--line);background:none;cursor:pointer;font-family:var(--sans);font-size:13px;color:var(--ink);text-align:left"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:15px;height:15px;stroke:var(--cold)"><path d="M12 8v4l3 3M3.05 11a9 9 0 1 1 .5 4"/><path d="M3 4v5h5"/></svg>View history</button>';
+    +'<button onclick="viewItemHistory(\''+itemId+'\')" style="display:flex;align-items:center;gap:10px;width:100%;padding:11px 16px;border:none;border-top:1px solid var(--line);background:none;cursor:pointer;font-family:var(--sans);font-size:13px;color:var(--ink);text-align:left"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:15px;height:15px;stroke:var(--cold)"><path d="M12 8v4l3 3M3.05 11a9 9 0 1 1 .5 4"/><path d="M3 4v5h5"/></svg>View history</button>'
+    +(_isGyroItem(_it)?'<button onclick="closeAllTxnMenus();openItemLots(\''+itemId+'\')" style="display:flex;align-items:center;gap:10px;width:100%;padding:11px 16px;border:none;border-top:1px solid var(--line);background:none;cursor:pointer;font-family:var(--sans);font-size:13px;color:var(--ink);text-align:left"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:15px;height:15px;stroke:#b8460b"><path d="M3 6h18M3 12h18M3 18h18"/></svg>Adjust lot breakdown</button>':'');
   document.body.appendChild(menu);
 }
 
@@ -22137,46 +22139,38 @@ function _shippedSince(it,lot,at){
 }
 function openItemLots(itemId){
   var it=items.find(function(x){ return x.id===itemId; }); if(!it) return;
-  var b=_lotNetBreakdown(it);
-  var shippedBy={}; b.rows.forEach(function(r){ shippedBy[String(r.lot).trim().toUpperCase()]=r.shipped; });
-  var rows=b.rows.map(function(r){ return {lot:r.lot,qty:r.received?String(r.received):'',at:r.at||'',origLot:r.lot,origQty:r.received?String(r.received):''}; });
-  if(!rows.length) rows.push({lot:'',qty:''});
   var canEdit=hasPerm('editItems');
+  var b=_lotNetBreakdown(it);
+  // Pre-fill each lot with its CURRENT balance (net), so the editor opens
+  // showing the real breakdown instead of blanks. Sold-out lots (net 0) with no
+  // baseline are dropped; a baselined lot always shows even at 0.
+  var rows=b.rows.filter(function(r){ return Math.abs(r.net)>0.0005 || r.hasBase; })
+                 .map(function(r){ return {lot:r.lot, qty:String(r.net)}; });
+  if(!rows.length) rows.push({lot:'',qty:''});
+  var ship=_lotShipments(it);
+  var startSum=b.lotsTotal;
   var old=document.getElementById('lotsModal'); if(old) old.remove();
   var bg=document.createElement('div'); bg.id='lotsModal';
   bg.style.cssText='position:fixed;inset:0;z-index:1500;background:rgba(0,0,0,.35);display:flex;align-items:center;justify-content:center;padding:16px';
   bg.onclick=function(e){ if(e.target===bg) bg.remove(); };
-  var ship=_lotShipments(it);
-  var today=new Date().toISOString().slice(0,10);
-  var rowAt=function(r){ var lot=String(r.lot||'').trim(), n=Number(String(r.qty||'').trim()); return (r.at && String(r.origLot||'').toUpperCase()===lot.toUpperCase() && Number(r.origQty)===n)?r.at:today; };
-  var rowShip=function(r){ return _shippedSince(it,r.lot,rowAt(r)); };
-  var shipOf=function(lot){ var r=rows.find(function(x){ return String(x.lot||'').trim().toUpperCase()===String(lot||'').trim().toUpperCase(); }); return r?rowShip(r):(shippedBy[String(lot||'').trim().toUpperCase()]||0); };
-  // Lots can only split the inventory (Nov 2026): the total may not exceed the
-  // QuickBooks quantity — except that lowering an already-over product is allowed.
-  var lotsNet=function(){ return rows.reduce(function(t,r){ var q=Number(r.qty); return t+(isNaN(q)?0:q)-(String(r.lot||'').trim()?rowShip(r):0); },0)
-      + b.rows.filter(function(x){ return !rows.some(function(r){ return String(r.lot).trim().toUpperCase()===String(x.lot).trim().toUpperCase(); }); }).reduce(function(t,x){ return t-x.shipped; },0); };
-  var startNet=b.lotsTotal;
+  function sum(){ return rows.reduce(function(t,r){ var q=Number(r.qty); return t+(isNaN(q)?0:q); },0); }
   function totals(){
-    var net=Math.round(lotsNet()*1000)/1000;
-    var unk=Math.round((b.qb-net)*1000)/1000;
-    var over=unk<-0.0005;
+    var s=Math.round(sum()*1000)/1000, unk=Math.round((b.qb-s)*1000)/1000, over=unk<-0.0005;
     return '<div style="font-size:13px;margin-top:8px;padding:8px 10px;border-radius:8px;background:var(--bg);display:grid;grid-template-columns:1fr auto;gap:2px 12px">'
-      +'<span>Lots total (assigned − shipped since)</span><b style="text-align:right">'+fmtNum2(net)+'</b>'
-      +'<span style="color:var(--muted)">Unknown lot #</span><b style="text-align:right;color:'+(Math.abs(unk)>0.0005?'#b8460b':'#1a7a3c')+'">'+fmtNum2(unk)+'</b>'
-      +'<span style="border-top:1px solid var(--line);padding-top:2px">QuickBooks quantity</span><b style="text-align:right;border-top:1px solid var(--line);padding-top:2px">'+fmtNum2(b.qb)+'</b>'
-      +(over?'<span style="grid-column:1/3;margin-top:6px;color:#c0392b;font-weight:700">⚠ '+fmtNum2(-unk)+' over the inventory of '+fmtNum2(b.qb)+' — lower the lots. Lots can only split what\'s in stock.</span>':'')+'</div>';
+      +'<span style="font-weight:700">On hand — counted total (QuickBooks)</span><b style="text-align:right">'+fmtNum2(b.qb)+'</b>'
+      +'<span style="color:var(--muted)">Assigned to lots</span><b style="text-align:right">'+fmtNum2(s)+'</b>'
+      +'<span style="border-top:1px solid var(--line);padding-top:2px;color:var(--muted)">Unknown lot # (not yet assigned)</span><b style="text-align:right;border-top:1px solid var(--line);padding-top:2px;color:'+(Math.abs(unk)>0.0005?'#b8460b':'#1a7a3c')+'">'+fmtNum2(unk)+'</b>'
+      +(over?'<span style="grid-column:1/3;margin-top:6px;color:#c0392b;font-weight:700">⚠ '+fmtNum2(-unk)+' over the on-hand total of '+fmtNum2(b.qb)+' — lower the lots. Lots can only split what\'s in stock.</span>':'')+'</div>';
   }
   function draw(msg,kind){
-    bg.innerHTML='<div role="dialog" aria-label="Lots" style="background:var(--panel);border-radius:12px;max-width:680px;width:100%;max-height:88vh;overflow:auto;padding:18px 20px;box-shadow:0 20px 60px rgba(0,0,0,.25)">'
+    bg.innerHTML='<div role="dialog" aria-label="Lots" style="background:var(--panel);border-radius:12px;max-width:620px;width:100%;max-height:88vh;overflow:auto;padding:18px 20px;box-shadow:0 20px 60px rgba(0,0,0,.25)">'
       +'<div style="font-weight:700;font-size:16px">Lots — '+esc(it.name)+'</div>'
-      +'<div style="font-size:12.5px;color:var(--muted);margin:4px 0 12px"><b>Assign</b> part of the current stock to a lot. This only <b>splits</b> the product\'s quantity — it never changes it. Shipments from a lot after you assign it are subtracted automatically; anything not assigned shows as “Unknown lot #”.</div>'
-      +'<div style="display:grid;grid-template-columns:2fr 1fr 1fr 1fr auto;gap:6px 8px;align-items:center;font-size:11.5px;color:var(--muted);font-weight:600;margin-bottom:4px"><span>Lot #</span><span style="text-align:right">Assigned</span><span style="text-align:right">Shipped since</span><span style="text-align:right">= Lot qty</span><span></span></div>'
-      +rows.map(function(r,i){ var sh=String(r.lot||'').trim()?rowShip(r):0, q=Number(r.qty)||0; return '<div style="display:grid;grid-template-columns:2fr 1fr 1fr 1fr auto;gap:6px 8px;align-items:center;margin-bottom:6px">'
-        +'<input data-i="'+i+'" data-f="lot" value="'+esc(r.lot)+'" placeholder="Lot #" '+(canEdit?'':'disabled')+' style="height:34px;border:1px solid var(--line);border-radius:8px;padding:0 10px;font:inherit">'
-        +'<input data-i="'+i+'" data-f="qty" value="'+esc(r.qty)+'" placeholder="0" inputmode="decimal" title="'+(r.at?'Assigned on '+esc(r.at):'Not assigned yet')+'" '+(canEdit?'':'disabled')+' style="height:34px;border:1px solid var(--line);border-radius:8px;padding:0 8px;font:inherit;text-align:right;min-width:0">'
-        +'<span style="text-align:right;font-family:var(--mono);font-size:12.5px;color:var(--muted)">−'+fmtNum2(sh)+'</span>'
-        +'<span data-net="'+i+'" style="text-align:right;font-family:var(--mono);font-size:12.5px;font-weight:700;color:'+(q-sh<0?'#c0392b':'var(--ink)')+'">'+fmtNum2(q-sh)+'</span>'
-        +(canEdit?'<button type="button" class="btn btn-sm" data-rm="'+i+'" title="Remove this lot" '+(sh>0?'disabled title="Has shipments — can\'t be removed"':'')+'>✕</button>':'<span></span>')+'</div>'; }).join('')
+      +'<div style="font-size:12.5px;color:var(--muted);margin:4px 0 12px">Split the product\'s <b>current on-hand</b> across lots. The amounts should add up to the on-hand total shown below — anything left over stays as “Unknown lot #”. Saving records this split <b>as of today</b>: later shipments and receipts update the lots on their own, and a lot that sells out drops off. This only splits the quantity — it never changes the total.</div>'
+      +'<div style="display:grid;grid-template-columns:2fr 1fr auto;gap:6px 8px;align-items:center;font-size:11.5px;color:var(--muted);font-weight:600;margin-bottom:4px"><span>Lot #</span><span style="text-align:right">Lot qty (lbs)</span><span></span></div>'
+      +rows.map(function(r,i){ return '<div style="display:grid;grid-template-columns:2fr 1fr auto;gap:6px 8px;align-items:center;margin-bottom:6px">'
+        +'<input data-i="'+i+'" data-f="lot" value="'+esc(r.lot)+'" placeholder="Lot #" autocomplete="off" '+(canEdit?'':'disabled')+' style="height:34px;border:1px solid var(--line);border-radius:8px;padding:0 10px;font:inherit;font-family:var(--mono)">'
+        +'<input data-i="'+i+'" data-f="qty" value="'+esc(r.qty)+'" placeholder="0" inputmode="decimal" '+(canEdit?'':'disabled')+' style="height:34px;border:1px solid var(--line);border-radius:8px;padding:0 8px;font:inherit;font-family:var(--mono);text-align:right;min-width:0">'
+        +(canEdit?'<button type="button" class="btn btn-sm" data-rm="'+i+'" title="Remove this lot">✕</button>':'<span></span>')+'</div>'; }).join('')
       +(canEdit?'<button type="button" class="btn btn-sm" id="lotAdd">+ Add lot</button>':'')
       +'<div id="lotTot">'+totals()+'</div>'
       +'<div style="min-height:18px;font-size:12.5px;margin-top:8px;color:'+(kind==='err'?'#c0392b':'#1a7a3c')+'">'+esc(msg||'')+'</div>'
@@ -22185,28 +22179,28 @@ function openItemLots(itemId){
       +(ship.length?'<div style="overflow:auto;max-height:240px;border:1px solid var(--line);border-radius:8px"><table class="txn-table" style="width:100%"><thead><tr><th>Lot #</th><th>Date</th><th>Customer</th><th>P.O. / Invoice</th><th style="text-align:right">Count</th><th>Status</th></tr></thead><tbody>'
         +ship.map(function(s){ return '<tr><td><b>'+esc(s.lot)+'</b></td><td>'+esc(s.date)+'</td><td>'+esc(s.customer)+'</td><td>'+esc(s.po||'')+(s.inv?' · Inv #'+esc(s.inv):'')+'</td><td style="text-align:right">'+esc(s.count)+'</td><td style="font-size:12px;color:var(--muted)">'+(s.shipped?'Shipped':'Not shipped yet')+'</td></tr>'; }).join('')+'</tbody></table></div>'
         :'<div style="font-size:12.5px;color:var(--muted)">No orders have used a lot # for this product yet.</div>')
-      +(itemLots[itemId]&&itemLots[itemId].by?'<div style="font-size:11.5px;color:var(--muted);margin-top:10px">Lot amounts last assigned by '+esc(itemLots[itemId].by)+' · '+esc(_orderWhenStr(itemLots[itemId].updatedAt))+'</div>':'')
+      +(itemLots[itemId]&&itemLots[itemId].by?'<div style="font-size:11.5px;color:var(--muted);margin-top:10px">Lot breakdown last set by '+esc(itemLots[itemId].by)+' · '+esc(_orderWhenStr(itemLots[itemId].updatedAt))+'</div>':'')
       +'</div>';
-    bg.querySelectorAll('input[data-i]').forEach(function(inp){ inp.oninput=function(){ var i=Number(inp.getAttribute('data-i')); rows[i][inp.getAttribute('data-f')]=inp.value; var n=bg.querySelector('[data-net="'+i+'"]'); if(n){ var v=(Number(rows[i].qty)||0)-(String(rows[i].lot||'').trim()?rowShip(rows[i]):0); n.textContent=fmtNum2(v); n.style.color=v<0?'#c0392b':'var(--ink)'; } bg.querySelector('#lotTot').innerHTML=totals(); }; });
+    bg.querySelectorAll('input[data-i]').forEach(function(inp){ inp.oninput=function(){ var i=Number(inp.getAttribute('data-i')); rows[i][inp.getAttribute('data-f')]=inp.value; bg.querySelector('#lotTot').innerHTML=totals(); }; });
     bg.querySelectorAll('[data-rm]').forEach(function(btn){ btn.onclick=function(){ rows.splice(Number(btn.getAttribute('data-rm')),1); if(!rows.length) rows.push({lot:'',qty:''}); draw(); }; });
     var add=bg.querySelector('#lotAdd'); if(add) add.onclick=function(){ rows.push({lot:'',qty:''}); draw(); var ins=bg.querySelectorAll('input[data-f="lot"]'); ins[ins.length-1].focus(); };
     bg.querySelector('#lotClose').onclick=function(){ bg.remove(); };
     var sv=bg.querySelector('#lotSave'); if(sv) sv.onclick=async function(){
-      var clean=[], bad='';
-      var today=new Date().toISOString().slice(0,10);
-      rows.forEach(function(r){ var lot=String(r.lot||'').trim(), q=String(r.qty||'').trim(); if(!lot&&!q) return; if(!lot){ bad='Every assigned amount needs a lot #.'; return; } if(q==='') return; var n=Number(q); if(isNaN(n)||n<0){ bad='The amount for lot '+lot+' must be a number of 0 or more.'; return; }
-        // keep the original assignment date unless this lot's amount (or name) changed
-        var same=r.at && String(r.origLot||'').toUpperCase()===lot.toUpperCase() && Number(r.origQty)===n;
-        clean.push({lot:lot,qty:n,at:same?r.at:today}); });
+      var clean=[], bad='', seen={};
+      rows.forEach(function(r){ var lot=String(r.lot||'').trim(), q=String(r.qty||'').trim(); if(!lot&&!q) return; if(!lot){ bad='Every amount needs a lot #.'; return; } if(q===''){ bad='Lot '+lot+' needs a quantity.'; return; } var n=Number(q); if(isNaN(n)||n<0){ bad='The amount for lot '+lot+' must be a number of 0 or more.'; return; }
+        var k=lot.toUpperCase(); if(seen[k]){ bad='Lot '+lot+' is listed twice — combine it into one row.'; return; } seen[k]=1;
+        clean.push({lot:lot,qty:n}); });
       if(bad){ draw(bad,'err'); return; }
-      var newNet=lotsNet();
-      if(newNet>b.qb+0.0005 && newNet>startNet+0.0005){ draw('The lots total ('+fmtNum2(newNet)+') can\'t be more than the inventory ('+fmtNum2(b.qb)+'). Lower the lots by '+fmtNum2(newNet-b.qb)+'.','err'); return; }
+      var newSum=Math.round(clean.reduce(function(t,r){ return t+r.qty; },0)*1000)/1000;
+      if(newSum>b.qb+0.0005 && newSum>startSum+0.0005){ draw('The lots total ('+fmtNum2(newSum)+') can\'t be more than the on-hand quantity ('+fmtNum2(b.qb)+'). Lower the lots by '+fmtNum2(newSum-b.qb)+'.','err'); return; }
       sv.disabled=true;
       try{
-        var r=await fetch('/api/items/'+encodeURIComponent(itemId)+'/lots',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({lots:clean})});
+        // mode:'baseline' — the amounts become each lot's starting balance as of
+        // today; movements after today catch the lots up automatically.
+        var r=await fetch('/api/items/'+encodeURIComponent(itemId)+'/lots',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({lots:clean,mode:'baseline'})});
         var j=await r.json(); if(!r.ok||!j.success) throw new Error(j.error||('HTTP '+r.status));
-        itemLots[itemId]=j.entry; bg.remove(); renderItemsTable(); notify('Lots saved for '+it.name,{kind:'success'});
-      }catch(e){ draw('Could not save: '+e.message,'err'); }
+        itemLots[itemId]=j.entry; _lotCache.key=''; _bumpTxnLots(); bg.remove(); try{ renderItemsTable(); }catch(e){} notify('Lot breakdown saved for '+it.name,{kind:'success'});
+      }catch(e){ sv.disabled=false; draw('Could not save: '+e.message,'err'); }
     };
   }
   draw(); document.body.appendChild(bg);
@@ -22859,17 +22853,41 @@ window._toggleDocLotScope=_toggleDocLotScope;
 function _txnNeedsLotView(t){ return _txnUnlottedAll ? _txnUnlotted(t) : _txnNeedsLot(t); }
 function _itemUnlottedCount(it){ return transactions.filter(function(t){ return t.itemId===it.id && _txnUnlotted(t); }).length; }
 // Items breakdown, from transactions
+// A lot BASELINE (Dec 2026, per Fikret's physical-count workflow): when the
+// user declares the lot breakdown of a product by hand (from the Lots editor),
+// that becomes each lot's starting balance AS OF the baseline date. Movements on
+// or before that date are "summarized" by the baseline and no longer re-counted;
+// only movements AFTER it catch the lot up. A sold-out lot nets to 0 and drops
+// out. This is gated on itemLots[id].mode==='baseline' so any older/dormant
+// itemLots data (never shown before) does NOT silently change balances.
+function _lotBaselineOf(itemId){
+  var e=(itemLots||{})[itemId];
+  if(!e || e.mode!=='baseline' || !Array.isArray(e.lots)) return null;
+  var map={};
+  e.lots.forEach(function(l){ var k=String(l.lot||'').trim().toUpperCase(); if(!k) return; map[k]={lot:l.lot,qty:Number(l.qty)||0,at:String(l.at||'')}; });
+  return map;
+}
 function _lotNetBreakdown(it){
+  var base=_lotBaselineOf(it.id); // LOT -> {lot,qty,at} or null
   var rec={}, order=[];
+  function ensure(lot){ var k=String(lot).trim().toUpperCase(); if(!rec[k]){ rec[k]={lot:lot,inQty:0,outQty:0,base:(base&&base[k]?base[k].qty:0),hasBase:!!(base&&base[k])}; order.push(k); } return rec[k]; }
+  // Seed baseline lots first so a baseline lot with no later movement still shows.
+  if(base){ Object.keys(base).forEach(function(k){ ensure(base[k].lot); }); }
   transactions.forEach(function(t){
     if(t.itemId!==it.id||!_lotTrackedTxn(t)) return;
     var e=_effectiveTxnLots(t); if(!e) return;
-    var sign=_txnSigned(t)<0?-1:1;
-    e.lots.forEach(function(l){ var k=String(l.lot).trim().toUpperCase(); if(!rec[k]){ rec[k]={lot:l.lot,inQty:0,outQty:0}; order.push(k); } var q=Math.abs(Number(l.qty)||0); if(sign>0) rec[k].inQty+=q; else rec[k].outQty+=q; });
+    var sign=_txnSigned(t)<0?-1:1, d=String(t.date||'');
+    e.lots.forEach(function(l){
+      var k=String(l.lot).trim().toUpperCase();
+      // A baselined lot ignores movements on/before its baseline date — those
+      // are already rolled into the declared amount. Later ones catch it up.
+      if(base&&base[k]&&base[k].at&&d<=base[k].at) return;
+      var r=ensure(l.lot); var q=Math.abs(Number(l.qty)||0); if(sign>0) r.inQty+=q; else r.outQty+=q;
+    });
   });
-  var rows=order.map(function(k){ var r=rec[k]; r.net=Math.round((r.inQty-r.outQty)*1000)/1000; return r; });
+  var rows=order.map(function(k){ var r=rec[k]; r.net=Math.round((r.base+r.inQty-r.outQty)*1000)/1000; return r; });
   var lotsTotal=rows.reduce(function(t,r){ return t+r.net; },0), qb=_itemQbQty(it);
-  return {rows:rows, lotsTotal:Math.round(lotsTotal*1000)/1000, unknown:Math.round((qb-lotsTotal)*1000)/1000, qb:qb};
+  return {rows:rows, lotsTotal:Math.round(lotsTotal*1000)/1000, unknown:Math.round((qb-lotsTotal)*1000)/1000, qb:qb, hasBaseline:!!base};
 }
 function _itemMissingLotCount(it){ return transactions.filter(function(t){ return t.itemId===it.id && _txnNeedsLot(t); }).length; }
 function goAssignLotsInTransactions(itemName, opts){

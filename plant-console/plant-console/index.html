@@ -11206,7 +11206,17 @@ function cfSplitSave(){
   var newSplits=st.rows.map(function(row,i){
     return {id:baseId+'_'+i, date:row.date, amount:Math.round(Number(row.amount)*100)/100, by:who, at:now, initiated:null};
   });
+  var origSplitId=st.splitId;
   rec.splits.splice.apply(rec.splits,[idx,1].concat(newSplits));
+  // CRITICAL (Dec 2026): the server's save-cf-schedule merge UNIONS splits and
+  // cannot tell a REPLACED split from one that's merely missing from this
+  // client's copy. Every new part here gets a fresh id, so the original split's
+  // id vanishes from the record — and a plain resave would leave that original
+  // alive on the server, where the next pull resurrects it: the "split
+  // duplicates itself" bug. The sanctioned fix is an explicit tombstone for the
+  // old split id (see _cfDeleteSplitOnServer / /api/data/delete-cf-split). Both
+  // calls run on this bill's serial queue, so the delete lands before the save.
+  _cfDeleteSplitOnServer(st.billId, origSplitId);
   _cfSaveScheduled(st.billId);
   closeCFSplitModal();
   renderCashFlowReport();

@@ -4154,6 +4154,12 @@ self.addEventListener('fetch',e=>{
       // top. Validation is then a simple split check (sum <= on-hand), not the
       // order-shipment model the legacy assign flow used.
       const mode = body.mode === 'baseline' ? 'baseline' : null;
+      // A baseline's cutoff date lives on the entry itself, not only on each
+      // lot's `at` — so an EMPTY baseline (product is out of stock, zero lots)
+      // still carries a date and actually zeroes the breakdown. Defaults today.
+      const baselineAt = mode === 'baseline'
+        ? (/^\d{4}-\d{2}-\d{2}$/.test(String(body.baselineAt || '')) ? String(body.baselineAt) : new Date().toISOString().slice(0, 10))
+        : null;
       const merged = {};
       (Array.isArray(body.lots) ? body.lots : []).forEach(l => {
         const lot = String((l && l.lot) || '').trim().slice(0, 60); const qty = Number(l && l.qty);
@@ -4208,7 +4214,7 @@ self.addEventListener('fetch',e=>{
       let saved = null;
       await updateSharedData(async (current) => {
         const all = Object.assign({}, current.itemLots || {});
-        all[itemId] = Object.assign({ lots, updatedAt: new Date().toISOString(), by: session.name || session.email || '' }, mode ? { mode } : {});
+        all[itemId] = Object.assign({ lots, updatedAt: new Date().toISOString(), by: session.name || session.email || '' }, mode ? { mode } : {}, baselineAt ? { baselineAt } : {});
         saved = all[itemId];
         return { data: Object.assign({}, current, { itemLots: all }) };
       });

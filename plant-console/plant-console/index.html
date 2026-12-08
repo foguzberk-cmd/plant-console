@@ -22237,7 +22237,7 @@ function openItemLots(itemId){
         +'<input data-i="'+i+'" data-f="lot" value="'+esc(r.lot)+'" placeholder="Lot #" autocomplete="off" '+(canEdit?'':'disabled')+' style="height:34px;border:1px solid var(--line);border-radius:8px;padding:0 10px;font:inherit;font-family:var(--mono)">'
         +'<input data-i="'+i+'" data-f="qty" value="'+esc(r.qty)+'" placeholder="0" inputmode="decimal" '+(canEdit?'':'disabled')+' style="height:34px;border:1px solid var(--line);border-radius:8px;padding:0 8px;font:inherit;font-family:var(--mono);text-align:right;min-width:0">'
         +(canEdit?'<button type="button" class="btn btn-sm" data-rm="'+i+'" title="Remove this lot">✕</button>':'<span></span>')+'</div>'; }).join('')
-      +(canEdit?'<button type="button" class="btn btn-sm" id="lotAdd">+ Add lot</button>':'')
+      +(canEdit?'<button type="button" class="btn btn-sm" id="lotAdd">+ Add lot</button>'+(rows.some(function(r){ return String(r.lot||'').trim()||String(r.qty||'').trim(); })?' <button type="button" class="btn btn-sm" id="lotClearAll" title="Product is out of stock — set every lot to zero">Clear all (out of stock)</button>':''):'')
       +'<div id="lotTot">'+totals()+'</div>'
       +'<div style="min-height:18px;font-size:12.5px;margin-top:8px;color:'+(kind==='err'?'#c0392b':'#1a7a3c')+'">'+esc(msg||'')+'</div>'
       +'<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px"><button type="button" class="btn btn-sm" id="lotClose">'+(canEdit?'Cancel':'Close')+'</button>'+(canEdit?'<button type="button" class="btn btn-sm btn-primary" id="lotSave">Save</button>':'')+'</div>'
@@ -22250,10 +22250,14 @@ function openItemLots(itemId){
     bg.querySelectorAll('input[data-i]').forEach(function(inp){ inp.oninput=function(){ var i=Number(inp.getAttribute('data-i')); rows[i][inp.getAttribute('data-f')]=inp.value; bg.querySelector('#lotTot').innerHTML=totals(); }; });
     bg.querySelectorAll('[data-rm]').forEach(function(btn){ btn.onclick=function(){ rows.splice(Number(btn.getAttribute('data-rm')),1); if(!rows.length) rows.push({lot:'',qty:''}); draw(); }; });
     var add=bg.querySelector('#lotAdd'); if(add) add.onclick=function(){ rows.push({lot:'',qty:''}); draw(); var ins=bg.querySelectorAll('input[data-f="lot"]'); ins[ins.length-1].focus(); };
+    var clr=bg.querySelector('#lotClearAll'); if(clr) clr.onclick=function(){ rows=[{lot:'',qty:''}]; draw(); };
     bg.querySelector('#lotClose').onclick=function(){ bg.remove(); };
     var sv=bg.querySelector('#lotSave'); if(sv) sv.onclick=async function(){
       var clean=[], bad='', seen={};
-      rows.forEach(function(r){ var lot=String(r.lot||'').trim(), q=String(r.qty||'').trim(); if(!lot&&!q) return; if(!lot){ bad='Every amount needs a lot #.'; return; } if(q===''){ bad='Lot '+lot+' needs a quantity.'; return; } var n=Number(q); if(isNaN(n)||n<0){ bad='The amount for lot '+lot+' must be a number of 0 or more.'; return; }
+      // An empty amount (or 0) means "this lot holds nothing now" — the row is
+      // simply dropped, so clearing fields or deleting rows zeroes a product
+      // that's out of stock. Only a NEGATIVE or non-number is an error.
+      rows.forEach(function(r){ var lot=String(r.lot||'').trim(), q=String(r.qty||'').trim(); if(!lot&&!q) return; if(!lot){ bad='Every amount needs a lot #.'; return; } if(q===''){ return; } var n=Number(q); if(isNaN(n)||n<0){ bad='The amount for lot '+lot+' must be a number of 0 or more.'; return; } if(n===0){ return; }
         var k=lot.toUpperCase(); if(seen[k]){ bad='Lot '+lot+' is listed twice — combine it into one row.'; return; } seen[k]=1;
         clean.push({lot:lot,qty:n}); });
       if(bad){ draw(bad,'err'); return; }
@@ -22262,8 +22266,11 @@ function openItemLots(itemId){
       sv.disabled=true;
       try{
         // mode:'baseline' — the amounts become each lot's starting balance as of
-        // today; movements after today catch the lots up automatically.
-        var r=await fetch('/api/items/'+encodeURIComponent(itemId)+'/lots',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({lots:clean,mode:'baseline'})});
+        // today; movements after today catch the lots up automatically. An empty
+        // clean[] with baselineAt=today means "out of stock, no lots" and zeroes
+        // the whole breakdown.
+        var _today=new Date().toISOString().slice(0,10);
+        var r=await fetch('/api/items/'+encodeURIComponent(itemId)+'/lots',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({lots:clean,mode:'baseline',baselineAt:_today})});
         var j=await r.json(); if(!r.ok||!j.success) throw new Error(j.error||('HTTP '+r.status));
         itemLots[itemId]=j.entry; _lotCache.key=''; _bumpTxnLots(); bg.remove(); try{ renderItemsTable(); }catch(e){} notify('Lot breakdown saved for '+it.name,{kind:'success'});
       }catch(e){ sv.disabled=false; draw('Could not save: '+e.message,'err'); }
@@ -22940,8 +22947,11 @@ function _itemUnlottedCount(it){ return transactions.filter(function(t){ return 
 function _lotBaselineOf(itemId){
   var e=(itemLots||{})[itemId];
   if(!e || e.mode!=='baseline' || !Array.isArray(e.lots)) return null;
-  var map={}, at='';
-  e.lots.forEach(function(l){ var k=String(l.lot||'').trim().toUpperCase(); if(!k) return; var a=String(l.at||''); if(a>at) at=a; map[k]={lot:l.lot,qty:Number(l.qty)||0}; });
+  var map={}, derived='';
+  e.lots.forEach(function(l){ var k=String(l.lot||'').trim().toUpperCase(); if(!k) return; var a=String(l.at||''); if(a>derived) derived=a; map[k]={lot:l.lot,qty:Number(l.qty)||0}; });
+  // The cutoff date is the entry's own baselineAt (set even for an EMPTY/out-of-
+  // stock baseline), falling back to the latest per-lot date for older records.
+  var at=String(e.baselineAt||'')||derived;
   return {map:map, at:at}; // at = the whole-product cutoff date
 }
 function _lotNetBreakdown(it){

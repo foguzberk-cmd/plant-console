@@ -1078,6 +1078,7 @@ function itemHasDeptConflict(it){
 }
 let scaleLogs=JSON.parse(localStorage.getItem('pc_scalelogs')||'[]');
 let orders=JSON.parse(localStorage.getItem('pc_orders')||'[]');
+let recurringOrders=JSON.parse(localStorage.getItem('pc_recurring_orders')||'[]'); // standing-order templates (Dec 2026)
 let drivers=JSON.parse(localStorage.getItem('pc_drivers')||'[]');
 let labelAllowed=JSON.parse(localStorage.getItem('pc_labelallowed')||'{}'); // { [department]: [item ids permitted to print labels for that department] }
 if(Array.isArray(labelAllowed)){
@@ -1866,6 +1867,7 @@ async function _pullSmallFromServerImpl(){
         }
       });
       orders=mergedPulledOrders; try{ _lotCache.key=''; }catch(e){}
+      if(Array.isArray(data.recurringOrders)){ recurringOrders=data.recurringOrders; try{ safeSetLocalJSON("pc_recurring_orders",recurringOrders); }catch(e){} }
     }
     if(Array.isArray(data.drivers)&&data.drivers.length){
       drivers=data.drivers.filter(function(d){ return !_deletedDrivers[d]; });
@@ -2020,6 +2022,7 @@ async function _pullFromServerImpl(opts){
         }
       });
       orders=mergedPulledOrders; try{ _lotCache.key=''; }catch(e){}
+      if(Array.isArray(data.recurringOrders)){ recurringOrders=data.recurringOrders; try{ safeSetLocalJSON("pc_recurring_orders",recurringOrders); }catch(e){} }
     }
     if(Array.isArray(data.drivers)&&data.drivers.length){
       drivers=data.drivers.filter(function(d){ return !_deletedDrivers[d]; });
@@ -4659,6 +4662,7 @@ function renderOrdersPage(){
       +(hasPerm('editOrders')?'<button id="matchQbBtn" class="btn btn-sm" onclick="matchOrdersWithQuickBooks()" title="Checks each not-yet-shipped order for a matching QuickBooks Invoice (same customer, invoiced on or after the order date) and moves it to Shipped Orders. Also rescans for any 0-count line that hasn\'t been rescheduled to the next day yet.">Match with QuickBooks</button>':'')
       +'<button class="btn btn-sm" onclick="printProcessingSheet(orders.filter(function(o){return !o.shipped;}).map(function(o){return o.id;}),\'Processing — All Drivers\')" title="Prints every product across all Received Orders (any driver) that\'s checked as needing processing">🏭 Print processing sheet</button>'
       +'<button class="btn btn-sm" onclick="showManageDriversModal()" title="Add, rename, or remove drivers — renaming merges duplicates (e.g. two case variants of the same name) into one">🚚 Manage drivers</button>'
+      +(hasPerm('createOrders')?'<button class="btn btn-sm" onclick="showRecurringOrdersModal()" title="Standing orders that repeat on chosen weekdays — generate the day\'s orders in one click">🔁 Recurring orders'+(recurringOrders&&recurringOrders.filter(function(t){return t&&t.active!==false;}).length?' ('+recurringOrders.filter(function(t){return t&&t.active!==false;}).length+')':'')+'</button>':'')
       +'<input id="ordersSearch" type="text" placeholder="Search customer, product, description, driver…" value="'+esc(_ordersSearchQuery)+'" oninput="_ordersSearchInput(this.value)" style="flex:1;min-width:220px;padding:9px 12px;border:1.5px solid var(--line);border-radius:9px;font-size:13px;background:var(--panel);color:var(--ink)"/>'
     +'</div>'
     +'<div id="newOrderFormWrap"></div>'
@@ -5804,6 +5808,149 @@ async function saveOrder(orderFields){
 window.saveOrder=saveOrder;
 window.submitNewOrder=submitNewOrder;
 window.showNewOrderForm=showNewOrderForm;
+
+/* ===== RECURRING ORDERS (standing orders, Dec 2026) ====================
+   A recurring order is a template: customer + driver + product lines + the
+   weekdays it repeats on. Nothing happens on its own — the user clicks
+   "Generate" for a day and PC creates a real order (via saveOrder, the normal
+   path) for every active template that falls on that weekday, skipping any
+   customer that already has an order that day. The whole list is saved to the
+   server in one call (/api/data/save-recurring-orders). */
+var _recurEditId=null; // template id being edited, '__new__' for a fresh one, or null for the list view
+var _WEEKDAYS=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+function _recurSave(){
+  safeSetLocalJSON('pc_recurring_orders',recurringOrders);
+  return fetch(window.location.origin+'/api/data/save-recurring-orders',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({recurringOrders:recurringOrders})})
+    .then(function(r){ if(!r.ok) throw new Error('Server returned '+r.status); return r.json(); })
+    .then(function(j){ if(j&&Array.isArray(j.recurringOrders)){ recurringOrders=j.recurringOrders; safeSetLocalJSON('pc_recurring_orders',recurringOrders); } });
+}
+function showRecurringOrdersModal(){
+  if(!hasPerm('createOrders')){ notify('You don\'t have permission to manage orders.'); return; }
+  var old=document.getElementById('recurModalBg'); if(old) old.remove();
+  var bg=document.createElement('div'); bg.id='recurModalBg'; bg.className='modal-bg';
+  bg.setAttribute('role','dialog'); bg.setAttribute('aria-modal','true');
+  bg.addEventListener('mousedown',function(e){ bg._d=(e.target===bg); });
+  bg.addEventListener('mouseup',function(e){ if(bg._d&&e.target===bg) bg.remove(); bg._d=false; });
+  document.body.appendChild(bg);
+  _recurEditId=null;
+  _recurRenderModal();
+}
+window.showRecurringOrdersModal=showRecurringOrdersModal;
+function _recurProductDatalist(){ var names=Array.from(new Set((items||[]).filter(function(it){ return it&&it.name&&it.active!==false; }).map(function(it){ return it.name; }))).sort(); return '<datalist id="recurProductList">'+names.map(function(n){ return '<option value="'+esc(n)+'">'; }).join('')+'</datalist>'; }
+function _recurCustomerDatalist(){ var names=Array.from(new Set((customers||[]).filter(function(c){ return c&&c.name&&c.active!==false; }).map(function(c){ return c.name; }))).sort(); return '<datalist id="recurCustomerList">'+names.map(function(n){ return '<option value="'+esc(n)+'">'; }).join('')+'</datalist>'; }
+function _recurLineRow(l){ l=l||{}; return '<div class="recur-line" style="display:grid;grid-template-columns:1.4fr 70px 1.6fr 24px;gap:6px;margin-bottom:6px">'
+    +'<input class="recur-l-product" list="recurProductList" value="'+esc(l.product||'')+'" placeholder="Product" style="padding:6px 8px;border:1.5px solid var(--line);border-radius:7px;font-size:12.5px;background:var(--bg);color:var(--ink)">'
+    +'<input class="recur-l-qty" value="'+esc(l.quantity||'')+'" placeholder="Qty" inputmode="decimal" style="padding:6px 8px;border:1.5px solid var(--line);border-radius:7px;font-size:12.5px;background:var(--bg);color:var(--ink);text-align:right">'
+    +'<input class="recur-l-desc" value="'+esc(l.description||'')+'" placeholder="Description (optional)" style="padding:6px 8px;border:1.5px solid var(--line);border-radius:7px;font-size:12.5px;background:var(--bg);color:var(--ink)">'
+    +'<button type="button" class="btn btn-sm" onclick="this.closest(\'.recur-line\').remove()" title="Remove">✕</button>'
+  +'</div>'; }
+function _recurRenderModal(){
+  var bg=document.getElementById('recurModalBg'); if(!bg) return;
+  var today=new Date().toISOString().slice(0,10);
+  if(_recurEditId){
+    var t=(_recurEditId==='__new__')?{customer:'',driver:'',weekdays:[],lines:[{}]}:(recurringOrders.find(function(x){return x.id===_recurEditId;})||{customer:'',driver:'',weekdays:[],lines:[{}]});
+    var lines=(t.lines&&t.lines.length)?t.lines:[{}];
+    bg.innerHTML='<div class="modal" style="max-width:720px">'+_recurProductDatalist()+_recurCustomerDatalist()
+      +'<h3 style="margin:0 0 12px">'+(_recurEditId==='__new__'?'New recurring order':'Edit recurring order')+'</h3>'
+      +'<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px">'
+        +'<div><label style="font-size:11px;color:var(--muted)">Customer</label><input id="recurCustomer" list="recurCustomerList" value="'+esc(t.customer||'')+'" placeholder="Customer" style="width:100%;padding:7px 8px;border:1.5px solid var(--line);border-radius:7px;font-size:13px;background:var(--bg);color:var(--ink)"></div>'
+        +'<div><label style="font-size:11px;color:var(--muted)">Driver</label>'+_driverSelectHtml(t.driver||'')+'</div>'
+      +'</div>'
+      +'<div style="margin-bottom:12px"><label style="font-size:11px;color:var(--muted);display:block;margin-bottom:4px">Repeats on</label><div style="display:flex;gap:6px;flex-wrap:wrap">'
+        +_WEEKDAYS.map(function(nm,i){ var on=(t.weekdays||[]).indexOf(i)>=0; return '<label style="display:inline-flex;align-items:center;gap:5px;padding:5px 10px;border:1.5px solid '+(on?'var(--cold)':'var(--line)')+';border-radius:8px;cursor:pointer;font-size:12.5px;background:'+(on?'var(--cold-soft)':'var(--panel)')+'"><input type="checkbox" class="recur-wd" value="'+i+'"'+(on?' checked':'')+' onchange="this.closest(\'label\').style.borderColor=this.checked?\'var(--cold)\':\'var(--line)\';this.closest(\'label\').style.background=this.checked?\'var(--cold-soft)\':\'var(--panel)\'">'+nm+'</label>'; }).join('')
+      +'</div></div>'
+      +'<label style="font-size:11px;color:var(--muted)">Products</label>'
+      +'<div id="recurLines" style="margin:4px 0 6px">'+lines.map(_recurLineRow).join('')+'</div>'
+      +'<button type="button" class="btn btn-sm" onclick="document.getElementById(\'recurLines\').insertAdjacentHTML(\'beforeend\',_recurLineRow({}))">+ Add product</button>'
+      +'<div id="recurFormErr" style="min-height:18px;font-size:12.5px;margin-top:8px;color:#c0392b"></div>'
+      +'<div class="modal-footer"><button class="btn" onclick="_recurEditId=null;_recurRenderModal()">Back</button><button class="btn btn-primary" onclick="_recurSaveTemplate()">Save recurring order</button></div>'
+    +'</div>';
+    return;
+  }
+  var genWd=new Date(today+'T12:00:00').getDay();
+  var rows=recurringOrders.slice().sort(function(a,b){ return String(a.customer||'').localeCompare(String(b.customer||'')); });
+  var listHtml=rows.length?('<table class="txn-table" style="width:100%"><thead><tr><th class="l">Customer</th><th>Driver</th><th>Repeats</th><th>Products</th><th></th></tr></thead><tbody>'
+    +rows.map(function(t){
+      var days=(t.weekdays||[]).slice().sort().map(function(i){ return _WEEKDAYS[i]; }).join(' · ')||'—';
+      var prods=(t.lines||[]).filter(function(l){return (l.product||'').trim();}).map(function(l){ return esc(_plainProductName?(_plainProductName(l.product)):l.product)+(String(l.quantity||'').trim()?' ×'+esc(l.quantity):''); }).join(', ')||'—';
+      var inactive=(t.active===false);
+      return '<tr style="'+(inactive?'opacity:.5':'')+'">'
+        +'<td class="l" style="font-weight:700">'+esc(t.customer||'—')+(inactive?' <span style="font-weight:400;color:var(--muted);font-size:11px">(off)</span>':'')+'</td>'
+        +'<td style="font-size:12.5px">'+esc(t.driver||'—')+'</td>'
+        +'<td style="font-size:12px;font-family:var(--mono)">'+esc(days)+'</td>'
+        +'<td style="font-size:12px">'+prods+'</td>'
+        +'<td style="text-align:right;white-space:nowrap">'
+          +'<button class="btn btn-sm" onclick="_recurEditId=\''+esc(t.id)+'\';_recurRenderModal()">Edit</button> '
+          +'<button class="btn btn-sm" onclick="_recurToggle(\''+esc(t.id)+'\')">'+(inactive?'Turn on':'Turn off')+'</button> '
+          +'<button class="btn btn-sm" onclick="_recurDelete(\''+esc(t.id)+'\')" title="Delete">✕</button>'
+        +'</td></tr>';
+    }).join('')+'</tbody></table>')
+    :'<div style="padding:18px;text-align:center;color:var(--muted);font-size:13px">No recurring orders yet. Add one below.</div>';
+  bg.innerHTML='<div class="modal" style="max-width:820px;max-height:88vh;overflow:auto">'
+    +'<h3 style="margin:0 0 4px">🔁 Recurring orders</h3>'
+    +'<p style="color:var(--muted);font-size:12.5px;margin:0 0 14px">Standing orders that repeat on the weekdays you choose. Nothing is created until you click <b>Generate</b> for a day.</p>'
+    +'<div style="background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:16px;display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap">'
+      +'<div><label style="font-size:11px;color:var(--muted);display:block">Generate orders for</label><input type="date" id="recurGenDate" value="'+today+'" onchange="_recurUpdateGenHint()" style="padding:7px 8px;border:1.5px solid var(--line);border-radius:7px;font-size:13px;background:var(--panel);color:var(--ink)"></div>'
+      +'<button class="btn btn-primary btn-sm" onclick="_recurGenerate()">Generate orders</button>'
+      +'<span id="recurGenHint" style="font-size:12px;color:var(--muted)"></span>'
+    +'</div>'
+    +listHtml
+    +'<div style="margin-top:14px"><button class="btn btn-sm" onclick="_recurEditId=\'__new__\';_recurRenderModal()">+ New recurring order</button></div>'
+    +'<div class="modal-footer"><button class="btn" onclick="document.getElementById(\'recurModalBg\').remove()">Close</button></div>'
+  +'</div>';
+  _recurUpdateGenHint();
+}
+window._recurLineRow=_recurLineRow;
+function _recurUpdateGenHint(){
+  var el=document.getElementById('recurGenHint'); var de=document.getElementById('recurGenDate'); if(!el||!de) return;
+  var date=de.value||new Date().toISOString().slice(0,10); var wd=new Date(date+'T12:00:00').getDay();
+  var due=recurringOrders.filter(function(t){ return t&&t.active!==false&&Array.isArray(t.weekdays)&&t.weekdays.indexOf(wd)>=0&&(t.customer||'').trim(); });
+  el.textContent=_WEEKDAYS[wd]+' — '+due.length+' recurring order'+(due.length!==1?'s':'')+' due';
+}
+window._recurUpdateGenHint=_recurUpdateGenHint;
+function _recurSaveTemplate(){
+  var bg=document.getElementById('recurModalBg'); if(!bg) return;
+  var errEl=bg.querySelector('#recurFormErr'); if(errEl) errEl.textContent='';
+  var customer=(bg.querySelector('#recurCustomer')||{}).value||''; customer=customer.trim();
+  var driver=(bg.querySelector('.ord-f-driver')||{}).value||'';
+  var weekdays=Array.prototype.slice.call(bg.querySelectorAll('.recur-wd:checked')).map(function(c){ return Number(c.value); });
+  var lines=Array.prototype.slice.call(bg.querySelectorAll('.recur-line')).map(function(row){ return {product:((row.querySelector('.recur-l-product')||{}).value||'').trim(), quantity:((row.querySelector('.recur-l-qty')||{}).value||'').trim(), description:((row.querySelector('.recur-l-desc')||{}).value||'').trim()}; }).filter(function(l){ return l.product||l.description||l.quantity; });
+  if(!customer){ if(errEl) errEl.textContent='Customer is required.'; return; }
+  if(!weekdays.length){ if(errEl) errEl.textContent='Pick at least one weekday.'; return; }
+  if(!lines.length){ if(errEl) errEl.textContent='Add at least one product.'; return; }
+  var who=(currentUser&&currentUser.name)||'';
+  if(_recurEditId==='__new__'){
+    recurringOrders.push({id:'recur_'+Date.now()+'_'+Math.random().toString(36).slice(2,6),customer:customer,driver:driver,weekdays:weekdays,lines:lines,active:true,by:who});
+  } else {
+    var idx=recurringOrders.findIndex(function(x){return x.id===_recurEditId;});
+    if(idx>=0) recurringOrders[idx]=Object.assign({},recurringOrders[idx],{customer:customer,driver:driver,weekdays:weekdays,lines:lines});
+  }
+  _recurSave().then(function(){ _recurEditId=null; _recurRenderModal(); try{ if(currentSectionId==='orders') renderOrdersPage(); }catch(e){} }).catch(function(e){ if(errEl) errEl.textContent='Could not save: '+(e&&e.message?e.message:e); });
+}
+window._recurSaveTemplate=_recurSaveTemplate;
+function _recurToggle(id){ var t=recurringOrders.find(function(x){return x.id===id;}); if(!t) return; t.active=(t.active===false); _recurSave().then(function(){ _recurRenderModal(); }); }
+window._recurToggle=_recurToggle;
+function _recurDelete(id){ var t=recurringOrders.find(function(x){return x.id===id;}); if(!t) return; if(!confirm('Delete the recurring order for '+(t.customer||'this customer')+'?')) return; recurringOrders=recurringOrders.filter(function(x){return x.id!==id;}); _recurSave().then(function(){ _recurRenderModal(); try{ if(currentSectionId==='orders') renderOrdersPage(); }catch(e){} }); }
+window._recurDelete=_recurDelete;
+async function _recurGenerate(){
+  var de=document.getElementById('recurGenDate'); var date=(de&&de.value)||new Date().toISOString().slice(0,10);
+  var wd=new Date(date+'T12:00:00').getDay();
+  var due=recurringOrders.filter(function(t){ return t&&t.active!==false&&Array.isArray(t.weekdays)&&t.weekdays.indexOf(wd)>=0&&(t.customer||'').trim(); });
+  if(!due.length){ notify('No active recurring orders fall on '+_WEEKDAYS[wd]+' ('+date+').'); return; }
+  var created=0, skipped=[];
+  for(var i=0;i<due.length;i++){
+    var t=due[i];
+    var exists=orders.some(function(o){ return o.date===date && (o.customer||'').trim().toLowerCase()===(t.customer||'').trim().toLowerCase(); });
+    if(exists){ skipped.push(t.customer); continue; }
+    var lns=(t.lines||[]).filter(function(l){ return (l.product||'').trim()||(l.description||'').trim()||String(l.quantity||'').trim(); }).map(function(l){ return {product:l.product||'',description:l.description||'',quantity:String(l.quantity||''),finalCount:'',lot:''}; });
+    try{ await saveOrder({date:date,customer:t.customer,driver:t.driver||'',lines:lns}); created++; }catch(e){}
+  }
+  notify('Created '+created+' order'+(created!==1?'s':'')+' for '+date+(skipped.length?'. Skipped '+skipped.length+' already on the books ('+skipped.slice(0,6).join(', ')+(skipped.length>6?'…':'')+')':'')+'.',{kind:'success'});
+  try{ _renderOrdersWeekSummary(); }catch(e){}
+  try{ _renderShippedOrdersSummary(); }catch(e){}
+  var bg=document.getElementById('recurModalBg'); if(bg) bg.remove();
+}
+window._recurGenerate=_recurGenerate;
 
 // Cheap hash of everything the Orders list actually draws. The 1.5s background
 // sync poll used to re-render the whole list every tick even when nothing
@@ -23052,6 +23199,19 @@ function _lotsData(){
   });
   var byItem={}, byLot={};
   function itemRec(id){ if(!byItem[id]){ var it=gyro[id]; byItem[id]={it:it,qb:_itemQbQty(it),lots:{},order:[],unlotted:[]}; } return byItem[id]; }
+  function ensureLot(id,key){ var K=key.toUpperCase(); var rec=itemRec(id);
+    if(!rec.lots[K]){ rec.lots[K]={lot:key,inQ:0,outQ:0,recv:0,ship:0,onhand:0}; rec.order.push(K); }
+    if(!byLot[K]){ byLot[K]={lot:key,recv:0,ship:0,products:{},shipTo:[]}; }
+    if(!byLot[K].products[id]){ byLot[K].products[id]={it:gyro[id],recv:0,ship:0,onhand:0}; }
+    return K; }
+  // Precompute each product's lot baseline ONCE (cheap), then do everything in a
+  // SINGLE pass over transactions. On-hand is the baseline-aware net computed
+  // inline — NOT via a per-product _lotNetBreakdown call (that rescanned all
+  // transactions for every product, which froze the tab on a 55k history).
+  var baseByItem={}; Object.keys(gyro).forEach(function(id){ var bl=_lotBaselineOf(id); if(bl) baseByItem[id]=bl; });
+  // Seed baseline amounts as each lot's opening on-hand (even lots with no later
+  // movement still show).
+  Object.keys(baseByItem).forEach(function(id){ var m=baseByItem[id].map; Object.keys(m).forEach(function(K){ var kk=ensureLot(id,m[K].lot); itemRec(id).lots[kk].onhand=m[K].qty; byLot[kk].products[id].onhand=m[K].qty; }); });
   transactions.forEach(function(t){
     if(!gyro[t.itemId]||!_lotTrackedTxn(t)) return;
     if(Math.abs(Number(t.qty)||0)<0.0005) return; // a zero-weight line has nothing to lot
@@ -23060,35 +23220,15 @@ function _lotsData(){
     if(e.unassigned) return;                   // intentionally no lot
     var out=_txnSigned(t)<0;
     var isAdj=(t.type==='adjustment'); // physical counts are not plain receive/ship
+    var bl=baseByItem[t.itemId], d=String(t.date||'');
+    var preBase=!!(bl && bl.at && d<=bl.at); // summarized by the baseline → not re-counted toward on-hand
     e.lots.forEach(function(l){
-      var key=String(l.lot||'').trim(); if(!key) return; var K=key.toUpperCase();
+      var key=String(l.lot||'').trim(); if(!key) return; var K=ensureLot(t.itemId,key);
       var q=Math.abs(Number(l.qty)||0);
-      if(!rec.lots[K]){ rec.lots[K]={lot:key,inQ:0,outQ:0,recv:0,ship:0,onhand:0}; rec.order.push(K); }
       rec.lots[K][out?'outQ':'inQ']+=q; // legacy net (adjustments folded in)
-      if(!isAdj) rec.lots[K][out?'ship':'recv']+=q; // lifetime received / shipped per lot
-      if(!byLot[K]){ byLot[K]={lot:key,recv:0,ship:0,products:{},shipTo:[]}; }
-      var L=byLot[K];
-      if(!isAdj) L[out?'ship':'recv']+=q; // lifetime received / shipped (adjustments excluded)
-      if(!L.products[t.itemId]) L.products[t.itemId]={it:gyro[t.itemId],recv:0,ship:0,onhand:0};
-      if(!isAdj) L.products[t.itemId][out?'ship':'recv']+=q;
-      if(out && !isAdj) L.shipTo.push({customer:_lotTxnCustomer(t),num:t.num||'',date:t.date||'',qty:q});
-    });
-  });
-  // On-hand per (product, lot) comes from the SAME baseline-aware math as the
-  // Items tab and the lot-history balance sheet, so the Lots page agrees with
-  // them. The Adjusted column is then the residual that makes
-  // Received − Shipped + Adjusted = On hand — it captures physical-count
-  // adjustments AND any by-hand lot baseline (the "Lot breakdown set").
-  Object.keys(gyro).forEach(function(id){
-    var it=gyro[id], lnb; try{ lnb=_lotNetBreakdown(it); }catch(e){ return; }
-    var ri=itemRec(id); // ensure the By-product record exists (baseline-only items too)
-    (lnb.rows||[]).forEach(function(r){
-      var K=String(r.lot||'').trim().toUpperCase(); if(!K) return;
-      if(!byLot[K]) byLot[K]={lot:r.lot,recv:0,ship:0,products:{},shipTo:[]};
-      if(!byLot[K].products[id]) byLot[K].products[id]={it:it,recv:0,ship:0,onhand:0};
-      byLot[K].products[id].onhand=r.net;
-      if(!ri.lots[K]){ ri.lots[K]={lot:r.lot,inQ:0,outQ:0,recv:0,ship:0,onhand:0}; ri.order.push(K); }
-      ri.lots[K].onhand=r.net;
+      if(!isAdj){ rec.lots[K][out?'ship':'recv']+=q; byLot[K][out?'ship':'recv']+=q; byLot[K].products[t.itemId][out?'ship':'recv']+=q; } // lifetime received / shipped
+      if(!preBase){ var sgn=out?-q:q; rec.lots[K].onhand+=sgn; byLot[K].products[t.itemId].onhand+=sgn; } // baselined net on-hand (incl. adjustments)
+      if(out && !isAdj) byLot[K].shipTo.push({customer:_lotTxnCustomer(t),num:t.num||'',date:t.date||'',qty:q});
     });
   });
   return {byItem:byItem,byLot:byLot};

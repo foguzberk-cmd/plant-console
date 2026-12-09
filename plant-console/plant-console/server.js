@@ -106,7 +106,7 @@ const PURCHASE_CACHE_FILE = path.join(DATA_DIR, 'purchase-report-cache.json');
 // disk (same DATA_DIR the rest of the shared data already lives on) means a
 // restart is invisible to whoever's already logged in.
 const SESSIONS_FILE = path.join(DATA_DIR, 'sessions.json');
-const DATA_DEFAULT = { storages: [], users: [], scaleLogs: [], labelAllowed: {}, savedReports: [], customers: [], customerAllowed: {}, labelTemplates: {}, deletedScaleLogIds: [], cfScheduledDates: {}, deletedCfBillIds: [], deletedCfSplitIds: [], chatMessages: [], orders: [], deletedOrderIds: [], drivers: [], deletedDrivers: [],
+const DATA_DEFAULT = { storages: [], users: [], scaleLogs: [], labelAllowed: {}, savedReports: [], customers: [], customerAllowed: {}, labelTemplates: {}, deletedScaleLogIds: [], cfScheduledDates: {}, deletedCfBillIds: [], deletedCfSplitIds: [], chatMessages: [], orders: [], deletedOrderIds: [], drivers: [], deletedDrivers: [], recurringOrders: [],
   // Weekly Purchase Report (Reports → Purchasing): purchaseConfig holds the
   // admin-configured row/column definitions (which products, which vendor
   // columns, which weeks exist) — small, rarely-changed, keyed by id so it
@@ -4055,6 +4055,7 @@ self.addEventListener('fetch',e=>{
       cfScheduledDates: data.cfScheduledDates,
       customers: data.customers,
       orders: data.orders,
+      recurringOrders: data.recurringOrders || [],
       deletedOrderIds: data.deletedOrderIds,
       drivers: data.drivers,
       deletedDrivers: data.deletedDrivers,
@@ -5542,6 +5543,39 @@ self.addEventListener('fetch',e=>{
     }
     return;
   }
+  // Recurring order templates (Dec 2026) — standing orders that repeat on
+  // chosen weekdays. The client owns the whole list and saves it here in full;
+  // it's a small, rarely-changed array (like savedReports), so a plain replace
+  // is fine. Generating real orders from these goes through the normal
+  // /api/data/save-order path, one order per generated day.
+  if (url === '/api/data/save-recurring-orders' && req.method === 'POST') {
+    const _s = requireAuth(req, res); if (!_s) return;
+    try {
+      const body = JSON.parse((await readRequestBody(req)) || '{}');
+      const incoming = Array.isArray(body.recurringOrders) ? body.recurringOrders : null;
+      if (!incoming) { res.writeHead(400, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'recurringOrders array required' })); return; }
+      const clean = incoming.slice(0, 2000).map(t => ({
+        id: String((t && t.id) || ('recur_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8))).slice(0, 80),
+        customer: String((t && t.customer) || '').slice(0, 200),
+        driver: String((t && t.driver) || '').slice(0, 120),
+        weekdays: Array.isArray(t && t.weekdays) ? t.weekdays.map(Number).filter(n => n >= 0 && n <= 6) : [],
+        lines: (Array.isArray(t && t.lines) ? t.lines : []).slice(0, 100).map(l => ({
+          product: String((l && l.product) || '').slice(0, 200),
+          description: String((l && l.description) || '').slice(0, 1000),
+          quantity: String((l && l.quantity !== undefined && l.quantity !== null) ? l.quantity : '').slice(0, 50)
+        })),
+        active: !(t && t.active === false),
+        note: String((t && t.note) || '').slice(0, 300),
+        by: String((t && t.by) || '').slice(0, 80),
+        updatedAt: new Date().toISOString()
+      }));
+      await updateSharedData(async (current) => ({ data: Object.assign({}, current, { recurringOrders: clean }) }));
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache, no-store' });
+      res.end(JSON.stringify({ success: true, recurringOrders: clean }));
+    } catch (e) { res.writeHead(400, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: e.message })); }
+    return;
+  }
+
   if (url === '/api/data/save-order' && req.method === 'POST') {
     const _orderSession = requireAuth(req, res);
     if (!_orderSession) return;

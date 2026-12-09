@@ -5922,7 +5922,8 @@ function _recurRenderModal(){
     +'<h3 style="margin:0 0 4px">🔁 Recurring orders</h3>'
     +'<p style="color:var(--muted);font-size:12.5px;margin:0 0 14px">Standing orders that repeat on the weekdays you choose. Nothing is created until you click <b>Generate</b> for a day.</p>'
     +'<div style="background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:16px;display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap">'
-      +'<div><label style="font-size:11px;color:var(--muted);display:block">Generate orders for</label><input type="date" id="recurGenDate" value="'+today+'" onchange="_recurUpdateGenHint()" style="padding:7px 8px;border:1.5px solid var(--line);border-radius:7px;font-size:13px;background:var(--panel);color:var(--ink)"></div>'
+      +'<div><label style="font-size:11px;color:var(--muted);display:block">From</label><input type="date" id="recurGenFrom" value="'+today+'" onchange="_recurUpdateGenHint()" style="padding:7px 8px;border:1.5px solid var(--line);border-radius:7px;font-size:13px;background:var(--panel);color:var(--ink)"></div>'
+      +'<div><label style="font-size:11px;color:var(--muted);display:block">To</label><input type="date" id="recurGenTo" value="'+today+'" onchange="_recurUpdateGenHint()" style="padding:7px 8px;border:1.5px solid var(--line);border-radius:7px;font-size:13px;background:var(--panel);color:var(--ink)"></div>'
       +'<button class="btn btn-primary btn-sm" onclick="_recurGenerate()">Generate orders</button>'
       +'<span id="recurGenHint" style="font-size:12px;color:var(--muted)"></span>'
     +'</div>'
@@ -5933,11 +5934,19 @@ function _recurRenderModal(){
   _recurUpdateGenHint();
 }
 window._recurLineRow=_recurLineRow;
+// Every calendar date from `from` to `to` inclusive (YYYY-MM-DD), capped.
+function _recurDatesInRange(from,to){
+  var out=[]; if(!from) return out; if(!to||to<from) to=from;
+  var d=new Date(from+'T12:00:00'), end=new Date(to+'T12:00:00'), n=0;
+  while(d<=end && n<370){ out.push(d.toISOString().slice(0,10)); d.setDate(d.getDate()+1); n++; }
+  return out;
+}
 function _recurUpdateGenHint(){
-  var el=document.getElementById('recurGenHint'); var de=document.getElementById('recurGenDate'); if(!el||!de) return;
-  var date=de.value||new Date().toISOString().slice(0,10); var wd=new Date(date+'T12:00:00').getDay();
-  var due=recurringOrders.filter(function(t){ return _recurDueOn(t,date,wd); });
-  el.textContent=_WEEKDAYS[wd]+' — '+due.length+' recurring order'+(due.length!==1?'s':'')+' due';
+  var el=document.getElementById('recurGenHint'); var fe=document.getElementById('recurGenFrom'), te=document.getElementById('recurGenTo'); if(!el||!fe) return;
+  var from=fe.value||new Date().toISOString().slice(0,10); var to=(te&&te.value)||from;
+  var dates=_recurDatesInRange(from,to), total=0;
+  dates.forEach(function(date){ var wd=new Date(date+'T12:00:00').getDay(); total+=recurringOrders.filter(function(t){ return _recurDueOn(t,date,wd); }).length; });
+  el.textContent=dates.length+' day'+(dates.length!==1?'s':'')+' — '+total+' order'+(total!==1?'s':'')+' to create (each placed on its own date)';
 }
 window._recurUpdateGenHint=_recurUpdateGenHint;
 function _recurSaveTemplate(){
@@ -5968,19 +5977,25 @@ window._recurToggle=_recurToggle;
 function _recurDelete(id){ var t=recurringOrders.find(function(x){return x.id===id;}); if(!t) return; if(!confirm('Delete the recurring order for '+(t.customer||'this customer')+'?')) return; recurringOrders=recurringOrders.filter(function(x){return x.id!==id;}); _recurSave().then(function(){ _recurRenderModal(); try{ if(currentSectionId==='orders') renderOrdersPage(); }catch(e){} }); }
 window._recurDelete=_recurDelete;
 async function _recurGenerate(){
-  var de=document.getElementById('recurGenDate'); var date=(de&&de.value)||new Date().toISOString().slice(0,10);
-  var wd=new Date(date+'T12:00:00').getDay();
-  var due=recurringOrders.filter(function(t){ return _recurDueOn(t,date,wd); });
-  if(!due.length){ notify('No active recurring orders fall on '+_WEEKDAYS[wd]+' ('+date+'). Check the weekdays and start/end dates.'); return; }
-  var created=0, skipped=[];
-  for(var i=0;i<due.length;i++){
-    var t=due[i];
-    var exists=orders.some(function(o){ return o.date===date && (o.customer||'').trim().toLowerCase()===(t.customer||'').trim().toLowerCase(); });
-    if(exists){ skipped.push(t.customer); continue; }
-    var lns=(t.lines||[]).filter(function(l){ return (l.product||'').trim()||(l.description||'').trim()||String(l.quantity||'').trim(); }).map(function(l){ return {product:l.product||'',description:l.description||'',quantity:String(l.quantity||''),finalCount:'',lot:''}; });
-    try{ await saveOrder({date:date,customer:t.customer,driver:t.driver||'',lines:lns}); created++; }catch(e){}
+  var fe=document.getElementById('recurGenFrom'), te=document.getElementById('recurGenTo');
+  var from=(fe&&fe.value)||new Date().toISOString().slice(0,10); var to=(te&&te.value)||from;
+  var dates=_recurDatesInRange(from,to);
+  if(!dates.length){ notify('Pick a valid date range.'); return; }
+  var created=0, skipped=0;
+  // Each order is placed on its OWN recurring date, not all on one day.
+  for(var di=0; di<dates.length; di++){
+    var date=dates[di], wd=new Date(date+'T12:00:00').getDay();
+    var due=recurringOrders.filter(function(t){ return _recurDueOn(t,date,wd); });
+    for(var i=0;i<due.length;i++){
+      var t=due[i];
+      var exists=orders.some(function(o){ return o.date===date && (o.customer||'').trim().toLowerCase()===(t.customer||'').trim().toLowerCase(); });
+      if(exists){ skipped++; continue; }
+      var lns=(t.lines||[]).filter(function(l){ return (l.product||'').trim()||(l.description||'').trim()||String(l.quantity||'').trim(); }).map(function(l){ return {product:l.product||'',description:l.description||'',quantity:String(l.quantity||''),finalCount:'',lot:''}; });
+      try{ await saveOrder({date:date,customer:t.customer,driver:t.driver||'',lines:lns}); created++; }catch(e){}
+    }
   }
-  notify('Created '+created+' order'+(created!==1?'s':'')+' for '+date+(skipped.length?'. Skipped '+skipped.length+' already on the books ('+skipped.slice(0,6).join(', ')+(skipped.length>6?'…':'')+')':'')+'.',{kind:'success'});
+  if(!created && !skipped){ notify('No recurring orders fall between '+from+' and '+to+'. Check the weekdays and each order\'s start/end dates.'); return; }
+  notify('Created '+created+' order'+(created!==1?'s':'')+' from '+from+' to '+to+', each on its own date'+(skipped?'. Skipped '+skipped+' already on the books':'')+'.',{kind:'success'});
   try{ _renderOrdersWeekSummary(); }catch(e){}
   try{ _renderShippedOrdersSummary(); }catch(e){}
   var bg=document.getElementById('recurModalBg'); if(bg) bg.remove();

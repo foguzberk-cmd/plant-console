@@ -5818,6 +5818,16 @@ window.showNewOrderForm=showNewOrderForm;
    server in one call (/api/data/save-recurring-orders). */
 var _recurEditId=null; // template id being edited, '__new__' for a fresh one, or null for the list view
 var _WEEKDAYS=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+// A template is "due" on a date when it's active, the weekday matches, it has a
+// customer, AND the date is within its start/end window (blank end = ongoing).
+function _recurDueOn(t,date,wd){
+  if(!t||t.active===false) return false;
+  if(!Array.isArray(t.weekdays)||t.weekdays.indexOf(wd)<0) return false;
+  if(!(t.customer||'').trim()) return false;
+  if(t.startDate && date<t.startDate) return false;
+  if(t.endDate && date>t.endDate) return false;
+  return true;
+}
 function _recurSave(){
   safeSetLocalJSON('pc_recurring_orders',recurringOrders);
   return fetch(window.location.origin+'/api/data/save-recurring-orders',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({recurringOrders:recurringOrders})})
@@ -5848,7 +5858,7 @@ function _recurRenderModal(){
   var bg=document.getElementById('recurModalBg'); if(!bg) return;
   var today=new Date().toISOString().slice(0,10);
   if(_recurEditId){
-    var t=(_recurEditId==='__new__')?{customer:'',driver:'',weekdays:[],lines:[{}]}:(recurringOrders.find(function(x){return x.id===_recurEditId;})||{customer:'',driver:'',weekdays:[],lines:[{}]});
+    var t=(_recurEditId==='__new__')?{customer:'',driver:'',weekdays:[],lines:[{}],startDate:today,endDate:''}:(recurringOrders.find(function(x){return x.id===_recurEditId;})||{customer:'',driver:'',weekdays:[],lines:[{}]});
     var lines=(t.lines&&t.lines.length)?t.lines:[{}];
     bg.innerHTML='<div class="modal" style="max-width:720px">'+_recurProductDatalist()+_recurCustomerDatalist()
       +'<h3 style="margin:0 0 12px">'+(_recurEditId==='__new__'?'New recurring order':'Edit recurring order')+'</h3>'
@@ -5859,6 +5869,10 @@ function _recurRenderModal(){
       +'<div style="margin-bottom:12px"><label style="font-size:11px;color:var(--muted);display:block;margin-bottom:4px">Repeats on</label><div style="display:flex;gap:6px;flex-wrap:wrap">'
         +_WEEKDAYS.map(function(nm,i){ var on=(t.weekdays||[]).indexOf(i)>=0; return '<label style="display:inline-flex;align-items:center;gap:5px;padding:5px 10px;border:1.5px solid '+(on?'var(--cold)':'var(--line)')+';border-radius:8px;cursor:pointer;font-size:12.5px;background:'+(on?'var(--cold-soft)':'var(--panel)')+'"><input type="checkbox" class="recur-wd" value="'+i+'"'+(on?' checked':'')+' onchange="this.closest(\'label\').style.borderColor=this.checked?\'var(--cold)\':\'var(--line)\';this.closest(\'label\').style.background=this.checked?\'var(--cold-soft)\':\'var(--panel)\'">'+nm+'</label>'; }).join('')
       +'</div></div>'
+      +'<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px">'
+        +'<div><label style="font-size:11px;color:var(--muted)">Starts</label><input type="date" id="recurStart" value="'+esc(t.startDate||today)+'" style="width:100%;padding:7px 8px;border:1.5px solid var(--line);border-radius:7px;font-size:13px;background:var(--bg);color:var(--ink)"></div>'
+        +'<div><label style="font-size:11px;color:var(--muted)">Ends <span style="color:var(--muted)">(leave blank = ongoing)</span></label><input type="date" id="recurEnd" value="'+esc(t.endDate||'')+'" style="width:100%;padding:7px 8px;border:1.5px solid var(--line);border-radius:7px;font-size:13px;background:var(--bg);color:var(--ink)"></div>'
+      +'</div>'
       +'<label style="font-size:11px;color:var(--muted)">Products</label>'
       +'<div id="recurLines" style="margin:4px 0 6px">'+lines.map(_recurLineRow).join('')+'</div>'
       +'<button type="button" class="btn btn-sm" onclick="document.getElementById(\'recurLines\').insertAdjacentHTML(\'beforeend\',_recurLineRow({}))">+ Add product</button>'
@@ -5872,12 +5886,14 @@ function _recurRenderModal(){
   var listHtml=rows.length?('<table class="txn-table" style="width:100%"><thead><tr><th class="l">Customer</th><th>Driver</th><th>Repeats</th><th>Products</th><th></th></tr></thead><tbody>'
     +rows.map(function(t){
       var days=(t.weekdays||[]).slice().sort().map(function(i){ return _WEEKDAYS[i]; }).join(' · ')||'—';
+      var range=(t.startDate?('from '+t.startDate):'')+(t.endDate?((t.startDate?' ':'')+'until '+t.endDate):(t.startDate?' · ongoing':'ongoing'));
       var prods=(t.lines||[]).filter(function(l){return (l.product||'').trim();}).map(function(l){ return esc(_plainProductName?(_plainProductName(l.product)):l.product)+(String(l.quantity||'').trim()?' ×'+esc(l.quantity):''); }).join(', ')||'—';
       var inactive=(t.active===false);
-      return '<tr style="'+(inactive?'opacity:.5':'')+'">'
-        +'<td class="l" style="font-weight:700">'+esc(t.customer||'—')+(inactive?' <span style="font-weight:400;color:var(--muted);font-size:11px">(off)</span>':'')+'</td>'
+      var expired=(t.endDate && today>t.endDate);
+      return '<tr style="'+(inactive||expired?'opacity:.5':'')+'">'
+        +'<td class="l" style="font-weight:700">'+esc(t.customer||'—')+(inactive?' <span style="font-weight:400;color:var(--muted);font-size:11px">(off)</span>':(expired?' <span style="font-weight:400;color:#b8460b;font-size:11px">(ended)</span>':''))+'</td>'
         +'<td style="font-size:12.5px">'+esc(t.driver||'—')+'</td>'
-        +'<td style="font-size:12px;font-family:var(--mono)">'+esc(days)+'</td>'
+        +'<td style="font-size:12px;font-family:var(--mono)">'+esc(days)+'<div style="font-size:10.5px;color:var(--muted)">'+esc(range)+'</div></td>'
         +'<td style="font-size:12px">'+prods+'</td>'
         +'<td style="text-align:right;white-space:nowrap">'
           +'<button class="btn btn-sm" onclick="_recurEditId=\''+esc(t.id)+'\';_recurRenderModal()">Edit</button> '
@@ -5904,7 +5920,7 @@ window._recurLineRow=_recurLineRow;
 function _recurUpdateGenHint(){
   var el=document.getElementById('recurGenHint'); var de=document.getElementById('recurGenDate'); if(!el||!de) return;
   var date=de.value||new Date().toISOString().slice(0,10); var wd=new Date(date+'T12:00:00').getDay();
-  var due=recurringOrders.filter(function(t){ return t&&t.active!==false&&Array.isArray(t.weekdays)&&t.weekdays.indexOf(wd)>=0&&(t.customer||'').trim(); });
+  var due=recurringOrders.filter(function(t){ return _recurDueOn(t,date,wd); });
   el.textContent=_WEEKDAYS[wd]+' — '+due.length+' recurring order'+(due.length!==1?'s':'')+' due';
 }
 window._recurUpdateGenHint=_recurUpdateGenHint;
@@ -5913,17 +5929,20 @@ function _recurSaveTemplate(){
   var errEl=bg.querySelector('#recurFormErr'); if(errEl) errEl.textContent='';
   var customer=(bg.querySelector('#recurCustomer')||{}).value||''; customer=customer.trim();
   var driver=(bg.querySelector('.ord-f-driver')||{}).value||'';
+  var startDate=((bg.querySelector('#recurStart')||{}).value||'').trim();
+  var endDate=((bg.querySelector('#recurEnd')||{}).value||'').trim();
   var weekdays=Array.prototype.slice.call(bg.querySelectorAll('.recur-wd:checked')).map(function(c){ return Number(c.value); });
   var lines=Array.prototype.slice.call(bg.querySelectorAll('.recur-line')).map(function(row){ return {product:((row.querySelector('.recur-l-product')||{}).value||'').trim(), quantity:((row.querySelector('.recur-l-qty')||{}).value||'').trim(), description:((row.querySelector('.recur-l-desc')||{}).value||'').trim()}; }).filter(function(l){ return l.product||l.description||l.quantity; });
   if(!customer){ if(errEl) errEl.textContent='Customer is required.'; return; }
   if(!weekdays.length){ if(errEl) errEl.textContent='Pick at least one weekday.'; return; }
   if(!lines.length){ if(errEl) errEl.textContent='Add at least one product.'; return; }
+  if(startDate && endDate && endDate<startDate){ if(errEl) errEl.textContent='End date can\'t be before the start date.'; return; }
   var who=(currentUser&&currentUser.name)||'';
   if(_recurEditId==='__new__'){
-    recurringOrders.push({id:'recur_'+Date.now()+'_'+Math.random().toString(36).slice(2,6),customer:customer,driver:driver,weekdays:weekdays,lines:lines,active:true,by:who});
+    recurringOrders.push({id:'recur_'+Date.now()+'_'+Math.random().toString(36).slice(2,6),customer:customer,driver:driver,weekdays:weekdays,lines:lines,active:true,startDate:startDate,endDate:endDate,by:who});
   } else {
     var idx=recurringOrders.findIndex(function(x){return x.id===_recurEditId;});
-    if(idx>=0) recurringOrders[idx]=Object.assign({},recurringOrders[idx],{customer:customer,driver:driver,weekdays:weekdays,lines:lines});
+    if(idx>=0) recurringOrders[idx]=Object.assign({},recurringOrders[idx],{customer:customer,driver:driver,weekdays:weekdays,lines:lines,startDate:startDate,endDate:endDate});
   }
   _recurSave().then(function(){ _recurEditId=null; _recurRenderModal(); try{ if(currentSectionId==='orders') renderOrdersPage(); }catch(e){} }).catch(function(e){ if(errEl) errEl.textContent='Could not save: '+(e&&e.message?e.message:e); });
 }
@@ -5935,8 +5954,8 @@ window._recurDelete=_recurDelete;
 async function _recurGenerate(){
   var de=document.getElementById('recurGenDate'); var date=(de&&de.value)||new Date().toISOString().slice(0,10);
   var wd=new Date(date+'T12:00:00').getDay();
-  var due=recurringOrders.filter(function(t){ return t&&t.active!==false&&Array.isArray(t.weekdays)&&t.weekdays.indexOf(wd)>=0&&(t.customer||'').trim(); });
-  if(!due.length){ notify('No active recurring orders fall on '+_WEEKDAYS[wd]+' ('+date+').'); return; }
+  var due=recurringOrders.filter(function(t){ return _recurDueOn(t,date,wd); });
+  if(!due.length){ notify('No active recurring orders fall on '+_WEEKDAYS[wd]+' ('+date+'). Check the weekdays and start/end dates.'); return; }
   var created=0, skipped=[];
   for(var i=0;i<due.length;i++){
     var t=due[i];

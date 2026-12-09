@@ -4738,6 +4738,14 @@ async function matchOrdersWithQuickBooks(){
   var matchedCount=0;
   var lotsAssigned=0;
   var diagnostics=[]; // one entry per UNMATCHED order, explaining why
+  // Each QuickBooks invoice can back at most ONE order. Without this, a
+  // customer with two orders had BOTH matched to the same earliest invoice
+  // (e.g. two NJ Old Bukhara orders both tagged Inv #74019), because the loop
+  // always grabbed candidates[0] and never marked it taken. Seed it with the
+  // invoices already tied to shipped orders so a fresh run won't reuse one of
+  // those either, then mark each invoice as it's consumed below.
+  var _usedInv={};
+  orders.forEach(function(o){ if(o && o.shipped && o.invoiceDocNumber) _usedInv[_normInvNum(o.invoiceDocNumber)]=true; });
   for(var i=0;i<toCheck.length;i++){
     var o=toCheck[i];
     var custNameLower=o.customer.trim().toLowerCase();
@@ -4755,9 +4763,13 @@ async function matchOrdersWithQuickBooks(){
       var name=((inv.CustomerRef&&inv.CustomerRef.name)||'').trim().toLowerCase();
       return name && (name.indexOf(custNameLower)>=0 || custNameLower.indexOf(name)>=0) && inv.TxnDate && inv.TxnDate>=o.date;
     });
+    // Drop invoices already claimed by another order (this run or a prior one).
+    candidates=candidates.filter(function(inv){ return !_usedInv[_normInvNum(inv.DocNumber)]; });
     candidates=candidates.sort(function(a,b){ return a.TxnDate<b.TxnDate?-1:1; });
     if(candidates.length){
       var match=candidates[0];
+      _usedInv[_normInvNum(match.DocNumber)]=true; // this invoice is now spoken for
+
       // Send the FULL existing record, not just the new fields — the
       // save-order endpoint replaces date/customer/driver/lines with
       // whatever's in this payload (empty if omitted), so a partial

@@ -5565,6 +5565,8 @@ self.addEventListener('fetch',e=>{
           quantity: String((l && l.quantity !== undefined && l.quantity !== null) ? l.quantity : '').slice(0, 50)
         })),
         active: !(t && t.active === false),
+        startDate: /^\d{4}-\d{2}-\d{2}$/.test(String((t && t.startDate) || '')) ? String(t.startDate) : '',
+        endDate: /^\d{4}-\d{2}-\d{2}$/.test(String((t && t.endDate) || '')) ? String(t.endDate) : '',
         note: String((t && t.note) || '').slice(0, 300),
         by: String((t && t.by) || '').slice(0, 80),
         updatedAt: new Date().toISOString()

@@ -23070,7 +23070,22 @@ function _lotQtyFill(lots,t){
   if(lots.length===1){ var l0=lots[0]; if(l0&&(l0.qty===undefined||l0.qty===null||l0.qty==='')) return [{lot:l0.lot,qty:Math.abs(Number(t.qty)||0)}]; }
   return lots;
 }
+// A lot tagged with the literal "Unknown" (or blank / "none" / "n/a") is NOT a
+// real lot — it's product that moved without one. So strip those here: the line
+// then reads as UNLOTTED everywhere (Unknown-bucket total, Unknown-lot history,
+// the "needs lot #" / reassign flows), instead of being hidden behind a fake
+// lot. Only "Unknown"-named lots on a line leave it unassigned.
 function _effectiveTxnLots(t){
+  var r=_effectiveTxnLotsRaw(t);
+  if(!r||r.unassigned) return r;
+  if(Array.isArray(r.lots)){
+    var real=r.lots.filter(function(l){ return !_isUnknownLotName(l.lot); });
+    if(!real.length) return null;                 // only Unknown-named → unassigned
+    if(real.length!==r.lots.length) return {lots:real,source:r.source};
+  }
+  return r;
+}
+function _effectiveTxnLotsRaw(t){
   var e=txnLots[t.id];
   if(e&&e.unassigned) return {lots:[],source:'txn',unassigned:true};
   if(e&&Array.isArray(e.lots)&&e.lots.length) return {lots:_lotQtyFill(e.lots,t),source:'txn'};

@@ -23163,6 +23163,11 @@ function _lotBaselineOf(itemId){
   var at=String(e.baselineAt||'')||derived;
   return {map:map, at:at}; // at = the whole-product cutoff date
 }
+// A lot whose number is blank or literally "unknown"/"none"/"n/a" isn't a real
+// lot — it's product that moved without a lot #. It must fold into the single
+// computed "Unknown lot #" bucket, not show as its own lot row (that's why a
+// product could show both a "Lot #Unknown" row AND an "Unknown lot #" row).
+function _isUnknownLotName(lot){ var k=String(lot||'').trim().toLowerCase(); return !k||k==='unknown'||k==='__unknown__'||k==='none'||k==='n/a'||k==='na'; }
 function _lotNetBreakdown(it){
   var base=_lotBaselineOf(it.id); // {map:{LOT->{lot,qty}}, at} or null
   var rec={}, order=[];
@@ -23180,7 +23185,7 @@ function _lotNetBreakdown(it){
     if(base && base.at && d<=base.at) return;
     var e=_effectiveTxnLots(t); if(!e) return;
     var sign=_txnSigned(t)<0?-1:1;
-    e.lots.forEach(function(l){ var r=ensure(l.lot); var q=Math.abs(Number(l.qty)||0); if(sign>0) r.inQty+=q; else r.outQty+=q; });
+    e.lots.forEach(function(l){ if(_isUnknownLotName(l.lot)) return; var r=ensure(l.lot); var q=Math.abs(Number(l.qty)||0); if(sign>0) r.inQty+=q; else r.outQty+=q; });
   });
   var rows=order.map(function(k){ var r=rec[k]; r.net=Math.round((r.base+r.inQty-r.outQty)*1000)/1000; return r; });
   var lotsTotal=rows.reduce(function(t,r){ return t+r.net; },0), qb=_itemQbQty(it);
@@ -23285,7 +23290,7 @@ function _lotsData(){
     var bl=baseByItem[t.itemId], d=String(t.date||'');
     var preBase=!!(bl && bl.at && d<=bl.at); // summarized by the baseline → not re-counted toward on-hand
     e.lots.forEach(function(l){
-      var key=String(l.lot||'').trim(); if(!key) return; var K=ensureLot(t.itemId,key);
+      var key=String(l.lot||'').trim(); if(_isUnknownLotName(key)) return; var K=ensureLot(t.itemId,key); // "Unknown"-tagged movement folds into the Unknown bucket, not its own lot
       var q=Math.abs(Number(l.qty)||0);
       rec.lots[K][out?'outQ':'inQ']+=q; // legacy net (adjustments folded in)
       if(!isAdj){ rec.lots[K][out?'ship':'recv']+=q; byLot[K][out?'ship':'recv']+=q; byLot[K].products[t.itemId][out?'ship':'recv']+=q; } // lifetime received / shipped

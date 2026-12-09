@@ -4658,11 +4658,10 @@ function renderOrdersPage(){
   view.innerHTML='<div class="eyebrow">'+s.kicker+'</div><h2>'+s.title+'</h2><p class="lede">'+s.lede+'</p>'
     +'<datalist id="ordLotList">'+(typeof _allSavedLots==='function'?_allSavedLots():[]).map(function(x){ return '<option value="'+esc(x)+'">'; }).join('')+'</datalist>'
     +'<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:14px">'
-      +(hasPerm('createOrders')?'<button class="btn btn-primary btn-sm" onclick="showNewOrderForm()">+ New Order</button>':'')
+      +(hasPerm('createOrders')?'<button class="btn btn-primary btn-sm" onclick="showNewOrderChooser()">+ New Order</button>':'')
       +(hasPerm('editOrders')?'<button id="matchQbBtn" class="btn btn-sm" onclick="matchOrdersWithQuickBooks()" title="Checks each not-yet-shipped order for a matching QuickBooks Invoice (same customer, invoiced on or after the order date) and moves it to Shipped Orders. Also rescans for any 0-count line that hasn\'t been rescheduled to the next day yet.">Match with QuickBooks</button>':'')
       +'<button class="btn btn-sm" onclick="printProcessingSheet(orders.filter(function(o){return !o.shipped;}).map(function(o){return o.id;}),\'Processing — All Drivers\')" title="Prints every product across all Received Orders (any driver) that\'s checked as needing processing">🏭 Print processing sheet</button>'
       +'<button class="btn btn-sm" onclick="showManageDriversModal()" title="Add, rename, or remove drivers — renaming merges duplicates (e.g. two case variants of the same name) into one">🚚 Manage drivers</button>'
-      +(hasPerm('createOrders')?'<button class="btn btn-sm" onclick="showRecurringOrdersModal()" title="Standing orders that repeat on chosen weekdays — generate the day\'s orders in one click">🔁 Recurring orders'+(recurringOrders&&recurringOrders.filter(function(t){return t&&t.active!==false;}).length?' ('+recurringOrders.filter(function(t){return t&&t.active!==false;}).length+')':'')+'</button>':'')
       +'<input id="ordersSearch" type="text" placeholder="Search customer, product, description, driver…" value="'+esc(_ordersSearchQuery)+'" oninput="_ordersSearchInput(this.value)" style="flex:1;min-width:220px;padding:9px 12px;border:1.5px solid var(--line);border-radius:9px;font-size:13px;background:var(--panel);color:var(--ink)"/>'
     +'</div>'
     +'<div id="newOrderFormWrap"></div>'
@@ -5612,6 +5611,23 @@ function _orderFormFields(o){
     +'<div class="ord-lines-container">'+lines.map(function(l,li){ return _orderLineRowHtml(l,li===0,o); }).join('')+'</div>'
     +'<button type="button" class="btn btn-sm" onclick="addOrderLineRow(this)" style="margin-top:2px">+ Add product</button>';
 }
+// "+ New Order" first asks which kind: a one-off order now, or a standing
+// (recurring) order. Keeps one button in the toolbar instead of two.
+function showNewOrderChooser(){
+  var wrap=document.getElementById('newOrderFormWrap');
+  if(!wrap) return;
+  var recurCount=(recurringOrders||[]).filter(function(t){return t&&t.active!==false;}).length;
+  wrap.innerHTML='<div style="border:1.5px solid var(--cold);background:var(--cold-soft);border-radius:12px;padding:16px;margin-bottom:18px">'
+    +'<div style="font-weight:700;font-size:13px;margin-bottom:12px">New order</div>'
+    +'<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">'
+      +'<button class="btn btn-primary btn-sm" onclick="showNewOrderForm()">📄 Single order</button>'
+      +'<button class="btn btn-sm" onclick="document.getElementById(\'newOrderFormWrap\').innerHTML=\'\';showRecurringOrdersModal()">🔁 Recurring order'+(recurCount?' ('+recurCount+')':'')+'</button>'
+      +'<button class="btn btn-sm" onclick="document.getElementById(\'newOrderFormWrap\').innerHTML=\'\'">Cancel</button>'
+    +'</div>'
+    +'<div style="font-size:12px;color:var(--muted);margin-top:10px"><b>Single</b> = one order for a day. <b>Recurring</b> = a standing order that repeats on chosen weekdays — set it up once, then Generate the day\'s orders in one click.</div>'
+  +'</div>';
+}
+window.showNewOrderChooser=showNewOrderChooser;
 function showNewOrderForm(){
   var wrap=document.getElementById('newOrderFormWrap');
   if(!wrap) return;

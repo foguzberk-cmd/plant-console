@@ -20827,7 +20827,7 @@ function openInvoiceLotEditor(docId){
     var btn=bg.querySelector('#ilSave'); btn.disabled=true;
     try{
       for(var p=0;p<payloads.length;p++){ await _postTxnLots(payloads[p].id, payloads[p].lots); }
-      bg.remove(); notify('Lot # saved.',{kind:'success'}); try{ renderTxnTable(); }catch(e){}
+      bg.remove(); notify('Lot # saved.',{kind:'success'}); try{ renderTxnTable(); }catch(e){} try{ if(currentSectionId==='lots') renderLotsView(); else if(currentSectionId==='items' && typeof renderItemsTable==='function') renderItemsTable(); }catch(e){}
     }catch(e){ btn.disabled=false; errEl.textContent=e.message||'Could not save.'; }
   }
   redraw();
@@ -23290,7 +23290,7 @@ function _lotsData(){
       rec.lots[K][out?'outQ':'inQ']+=q; // legacy net (adjustments folded in)
       if(!isAdj){ rec.lots[K][out?'ship':'recv']+=q; byLot[K][out?'ship':'recv']+=q; byLot[K].products[t.itemId][out?'ship':'recv']+=q; } // lifetime received / shipped
       if(!preBase){ var sgn=out?-q:q; rec.lots[K].onhand+=sgn; byLot[K].products[t.itemId].onhand+=sgn; } // baselined net on-hand (incl. adjustments)
-      if(out && !isAdj) byLot[K].shipTo.push({customer:_lotTxnCustomer(t),num:t.num||'',date:t.date||'',qty:q});
+      if(out && !isAdj) byLot[K].shipTo.push({customer:_lotTxnCustomer(t),num:t.num||'',date:t.date||'',qty:q,docId:t.docId||''});
     });
   });
   return {byItem:byItem,byLot:byLot};
@@ -23471,7 +23471,7 @@ function _lotsLotHtml(data,q){
       +'</tr></thead><tbody>'
       +ships.slice(0,60).map(function(s){ return '<tr>'
         +'<td style="text-align:center;font-family:var(--mono);font-size:12.5px;color:var(--muted)">'+esc(s.date||'—')+'</td>'
-        +'<td style="text-align:center;font-family:var(--mono);font-size:12.5px;color:var(--cold)">'+esc(s.num||'—')+'</td>'
+        +'<td style="text-align:center;font-family:var(--mono);font-size:12.5px">'+(s.docId?'<a href="#" onclick="openInvoiceLotEditor(\''+_jsStrEsc(s.docId)+'\');return false" title="Edit the lot # on this invoice" style="color:var(--cold);text-decoration:underline;text-underline-offset:2px">'+esc(s.num||'—')+'</a>':'<span style="color:var(--cold)">'+esc(s.num||'—')+'</span>')+'</td>'
         +'<td class="l" style="font-size:13px">'+esc(s.customer)+'</td>'
         +'<td style="text-align:right;font-family:var(--mono);font-size:12.5px;color:var(--muted)">'+fmtNum2(s.qty)+' lbs</td>'
         +'</tr>'; }).join('')

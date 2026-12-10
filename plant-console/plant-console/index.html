@@ -21092,6 +21092,7 @@ function viewLotHistory(itemId, lotKey){
     var e=_effectiveTxnLots(t);
     if(isUnknown){
       if(e&&!e.unassigned) return; // has a lot → not part of the Unknown bucket
+      if(_beforeLotBaseline(t)) return; // pre-baseline movements are summarized by the lot breakdown, not part of the live Unknown gap
       recs.push({t:t, qty:Math.abs(Number(t.qty)||0), out:_txnSigned(t)<0, source:''});
     } else {
       if(!e||e.unassigned) return;
@@ -21154,11 +21155,26 @@ function viewLotHistory(itemId, lotKey){
   var net=Math.round(running*1000)/1000; // final running balance (after any baseline reset)
   var body=document.getElementById('reportBody');
   var title=isUnknown?'Unknown lot # — unlotted movements':('Lot #'+esc(String(lotKey)));
+  // The Unknown lot # shown on the Items tab is QuickBooks on-hand MINUS the sum
+  // of the assigned lots — a reconciliation gap, not a running total of the
+  // movements below. A NEGATIVE value means the lots add up to MORE than on-hand
+  // (over-assigned); you fix that by lowering a lot in the Lots editor, not by
+  // assigning one of these movements. Spell that out so the number makes sense.
+  var _nb=isUnknown?_lotNetBreakdown(it):null;
+  var _unkNote='';
+  if(isUnknown && _nb){
+    _unkNote='<div style="margin-top:8px;font-size:12.5px;color:var(--muted);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;max-width:760px">'
+      +'<b>Unknown lot #</b> = QuickBooks on-hand <b>'+fmtNum2(_nb.qb)+'</b> − assigned lots <b>'+fmtNum2(_nb.lotsTotal)+'</b> = <b style="color:'+(_nb.unknown<0?'#c23b33':'var(--ink)')+'">'+fmtNum2(_nb.unknown)+'</b>. '
+      +(_nb.unknown<-0.0005
+        ? 'It\'s <b style="color:#c23b33">negative</b>, so the lots are <b>over-assigned</b> by '+fmtNum2(-_nb.unknown)+' — lower a lot in the product\'s <b>Lots</b> editor to fix it. This isn\'t caused by the movements below.'
+        : 'The movements below (since the last lot breakdown) are the ones still not tied to a lot — assign them to drive this to 0.')
+      +'</div>';
+  }
   body.innerHTML=''
     +'<div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:4px">'
       +'<div><div style="font-family:var(--mono);font-size:10px;letter-spacing:.16em;text-transform:uppercase;color:var(--cold)">Lot history</div>'
       +'<h2 style="margin:6px 0 2px;font-size:22px">'+title+'</h2>'
-      +'<div style="color:var(--muted);font-size:13px"><b style="color:var(--ink)">'+esc(it.name)+'</b>'+(isUnknown?'':' only · the same lot # on another product is not shown here')+'</div></div>'
+      +'<div style="color:var(--muted);font-size:13px"><b style="color:var(--ink)">'+esc(it.name)+'</b>'+(isUnknown?'':' only · the same lot # on another product is not shown here')+'</div>'+_unkNote+'</div>'
       +'<button class="btn" onclick="closeReportModal()" style="flex-shrink:0">Close</button>'
     +'</div>';
   if(!allRecs.length){
@@ -21167,10 +21183,10 @@ function viewLotHistory(itemId, lotKey){
     var tile=function(label,val,color){ return '<div style="flex:1;min-width:110px;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:12px 14px"><div style="font-family:var(--mono);font-size:9px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted)">'+label+'</div><div style="font-size:20px;font-weight:700;margin-top:2px'+(color?';color:'+color:'')+'">'+val+'</div></div>'; };
     body.innerHTML+=''
       +'<div style="display:flex;gap:14px;margin:18px 0 14px;flex-wrap:wrap">'
-        +tile('Movements', recs.length, '')
+        +tile(isUnknown?'Unassigned movements':'Movements', recs.length, '')
         +tile('Received in', fmtNum2(totIn), '#1a7a3c')
         +tile('Shipped out', fmtNum2(totOut), '#c23b33')
-        +tile(isUnknown?'Net (unassigned)':'Net balance', fmtNum2(net), '')
+        +(isUnknown?tile('Unknown lot #', fmtNum2(_nb?_nb.unknown:net), (_nb&&_nb.unknown<0)?'#c23b33':''):tile('Net balance', fmtNum2(net), ''))
       +'</div>'
       +'<table class="txn-table"><thead><tr><th>Date</th><th>Transaction</th><th>Type</th><th style="text-align:right">In</th><th style="text-align:right">Out</th><th style="text-align:right">Running</th><th>Lot source</th></tr></thead><tbody>'+rows+'</tbody></table>';
   }

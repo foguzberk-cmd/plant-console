@@ -21087,18 +21087,32 @@ function viewLotHistory(itemId, lotKey){
   _reportReopen=function(){ viewLotHistory(itemId, lotKey); }; _reportBackLabel='lot history';
   var lotUpper=isUnknown?null:String(lotKey).trim().toUpperCase();
   var recs=[];
-  transactions.forEach(function(t){
-    if(t.itemId!==itemId||!_lotTrackedTxn(t)) return;
-    var e=_effectiveTxnLots(t);
-    if(isUnknown){
-      if(e&&!e.unassigned) return; // has a lot → not part of the Unknown bucket
-      if(_beforeLotBaseline(t)) return; // pre-baseline movements are summarized by the lot breakdown, not part of the live Unknown gap
-      recs.push({t:t, qty:Math.abs(Number(t.qty)||0), out:_txnSigned(t)<0, source:''});
-    } else {
+  if(isUnknown){
+    // Show the WHOLE unlotted-movement history for this product, each row
+    // carrying the running PRODUCT on-hand balance at that point — so you can
+    // scroll and spot exactly which shipment drives the product below zero.
+    // To get a true on-hand, we replay EVERY lot-tracked movement for the
+    // product in date order (lotted receipts included — they lift on-hand),
+    // but only LIST the unlotted ones. On-hand therefore reflects all activity;
+    // listed rows are the ones with no lot assigned.
+    var _moves=transactions.filter(function(t){ return t && t.itemId===itemId && _lotTrackedTxn(t) && Math.abs(Number(t.qty)||0)>=0.0005; });
+    _moves.sort(function(a,b){ var da=a.date||'',db=b.date||''; if(da!==db) return da<db?-1:1; return txnSortTime(a)-txnSortTime(b); });
+    var _oh=0;
+    _moves.forEach(function(t){
+      var sgn=_txnSigned(t);
+      _oh=Math.round((_oh+sgn)*1000)/1000;
+      var e=_effectiveTxnLots(t);
+      if(e&&!e.unassigned) return; // lotted → moves on-hand but isn't an Unknown-bucket row
+      recs.push({t:t, qty:Math.abs(Number(t.qty)||0), out:sgn<0, source:'', running:_oh});
+    });
+  } else {
+    transactions.forEach(function(t){
+      if(t.itemId!==itemId||!_lotTrackedTxn(t)) return;
+      var e=_effectiveTxnLots(t);
       if(!e||e.unassigned) return;
       e.lots.forEach(function(l){ if(String(l.lot).trim().toUpperCase()!==lotUpper) return; recs.push({t:t, qty:Math.abs(Number(l.qty)||0), out:_txnSigned(t)<0, source:e.source}); });
-    }
-  });
+    });
+  }
   // Lot baseline (Dec 2026): when the user declared this lot's balance from the
   // product's Lots editor, show it in the history as a "Lot breakdown set" line
   // that RESETS the running balance to the declared amount — exactly like a
@@ -21133,7 +21147,7 @@ function viewLotHistory(itemId, lotKey){
         +'<td style="font-size:11px;color:var(--muted)">balance set</td>'
         +'</tr>';
     }
-    running += r.out?-r.qty:r.qty;
+    if(r.running!==undefined) running=r.running; else running += r.out?-r.qty:r.qty;
     if(r.out) totOut+=r.qty; else totIn+=r.qty;
     var t=r.t;
     var pre=(_baseAt!==null && String(t.date||'')<=_baseAt);
@@ -21148,28 +21162,20 @@ function viewLotHistory(itemId, lotKey){
       +'<td><span class="type-badge type-'+t.type+'">'+(TXN_TYPES[t.type]||t.type)+'</span></td>'
       +'<td style="font-family:var(--mono);font-size:12px;text-align:right;color:#1a7a3c">'+(r.out?'':'+'+fmtNum2(r.qty))+'</td>'
       +'<td style="font-family:var(--mono);font-size:12px;text-align:right;color:#c23b33">'+(r.out?'-'+fmtNum2(r.qty):'')+'</td>'
-      +'<td style="font-family:var(--mono);font-size:12px;text-align:right;font-weight:700">'+fmtNum2(running)+'</td>'
+      +'<td style="font-family:var(--mono);font-size:12px;text-align:right;font-weight:700'+(running<-0.0005?';color:#c23b33':'')+'">'+fmtNum2(running)+'</td>'
       +'<td style="font-size:11px;color:var(--muted)">'+src+'</td>'
       +'</tr>';
   }).reverse().join('');
   var net=Math.round(running*1000)/1000; // final running balance (after any baseline reset)
   var body=document.getElementById('reportBody');
-  var title=isUnknown?'Unknown lot # — unlotted movements':('Lot #'+esc(String(lotKey)));
-  // The Unknown lot # shown on the Items tab is QuickBooks on-hand MINUS the sum
-  // of the assigned lots — a reconciliation gap, not a running total of the
-  // movements below. A NEGATIVE value means the lots add up to MORE than on-hand
-  // (over-assigned); you fix that by lowering a lot in the Lots editor, not by
-  // assigning one of these movements. Spell that out so the number makes sense.
-  var _nb=isUnknown?_lotNetBreakdown(it):null;
-  var _unkNote='';
-  if(isUnknown && _nb){
-    _unkNote='<div style="margin-top:8px;font-size:12.5px;color:var(--muted);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;max-width:760px">'
-      +'<b>Unknown lot #</b> = QuickBooks on-hand <b>'+fmtNum2(_nb.qb)+'</b> − assigned lots <b>'+fmtNum2(_nb.lotsTotal)+'</b> = <b style="color:'+(_nb.unknown<0?'#c23b33':'var(--ink)')+'">'+fmtNum2(_nb.unknown)+'</b>. '
-      +(_nb.unknown<-0.0005
-        ? 'It\'s <b style="color:#c23b33">negative</b>, so the lots are <b>over-assigned</b> by '+fmtNum2(-_nb.unknown)+' — lower a lot in the product\'s <b>Lots</b> editor to fix it. This isn\'t caused by the movements below.'
-        : 'The movements below (since the last lot breakdown) are the ones still not tied to a lot — assign them to drive this to 0.')
-      +'</div>';
-  }
+  var title=isUnknown?'Unlotted movements — running product balance':('Lot #'+esc(String(lotKey)));
+  // Unknown view: the running balance is the PRODUCT's on-hand replayed over its
+  // whole history, so you can see exactly which shipment takes it below zero.
+  var _unkNote=isUnknown
+    ? '<div style="margin-top:8px;font-size:12.5px;color:var(--muted);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;max-width:760px">'
+      +'Every movement with <b>no lot #</b> is listed below, oldest at the bottom. The <b>Running balance</b> column is the product\'s total on-hand at that point — lotted receipts lift it even though they aren\'t listed — so a row turning <b style="color:#c23b33">red</b> is where a shipment drove the product below zero.'
+      +'</div>'
+    : '';
   body.innerHTML=''
     +'<div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:4px">'
       +'<div><div style="font-family:var(--mono);font-size:10px;letter-spacing:.16em;text-transform:uppercase;color:var(--cold)">Lot history</div>'
@@ -21183,12 +21189,12 @@ function viewLotHistory(itemId, lotKey){
     var tile=function(label,val,color){ return '<div style="flex:1;min-width:110px;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:12px 14px"><div style="font-family:var(--mono);font-size:9px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted)">'+label+'</div><div style="font-size:20px;font-weight:700;margin-top:2px'+(color?';color:'+color:'')+'">'+val+'</div></div>'; };
     body.innerHTML+=''
       +'<div style="display:flex;gap:14px;margin:18px 0 14px;flex-wrap:wrap">'
-        +tile(isUnknown?'Unassigned movements':'Movements', recs.length, '')
-        +tile('Received in', fmtNum2(totIn), '#1a7a3c')
-        +tile('Shipped out', fmtNum2(totOut), '#c23b33')
-        +(isUnknown?tile('Unknown lot #', fmtNum2(_nb?_nb.unknown:net), (_nb&&_nb.unknown<0)?'#c23b33':''):tile('Net balance', fmtNum2(net), ''))
+        +tile(isUnknown?'Unlotted movements':'Movements', recs.length, '')
+        +tile(isUnknown?'Unlotted in':'Received in', fmtNum2(totIn), '#1a7a3c')
+        +tile(isUnknown?'Unlotted out':'Shipped out', fmtNum2(totOut), '#c23b33')
+        +(isUnknown?tile('Product on hand now', fmtNum2(_oh), (_oh<-0.0005)?'#c23b33':''):tile('Net balance', fmtNum2(net), ''))
       +'</div>'
-      +'<table class="txn-table"><thead><tr><th>Date</th><th>Transaction</th><th>Type</th><th style="text-align:right">In</th><th style="text-align:right">Out</th><th style="text-align:right">Running</th><th>Lot source</th></tr></thead><tbody>'+rows+'</tbody></table>';
+      +'<table class="txn-table"><thead><tr><th>Date</th><th>Transaction</th><th>Type</th><th style="text-align:right">In</th><th style="text-align:right">Out</th><th style="text-align:right">'+(isUnknown?'Running balance':'Running')+'</th><th>Lot source</th></tr></thead><tbody>'+rows+'</tbody></table>';
   }
   document.getElementById('reportModal').classList.remove('hidden');
 }

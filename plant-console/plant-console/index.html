@@ -21087,23 +21087,29 @@ function viewLotHistory(itemId, lotKey){
   _reportReopen=function(){ viewLotHistory(itemId, lotKey); }; _reportBackLabel='lot history';
   var lotUpper=isUnknown?null:String(lotKey).trim().toUpperCase();
   var recs=[];
+  var _unkTarget=0, _unkOpen=0;
   if(isUnknown){
-    // Show the WHOLE unlotted-movement history for this product, each row
-    // carrying the running PRODUCT on-hand balance at that point — so you can
-    // scroll and spot exactly which shipment drives the product below zero.
-    // To get a true on-hand, we replay EVERY lot-tracked movement for the
-    // product in date order (lotted receipts included — they lift on-hand),
-    // but only LIST the unlotted ones. On-hand therefore reflects all activity;
-    // listed rows are the ones with no lot assigned.
-    var _moves=transactions.filter(function(t){ return t && t.itemId===itemId && _lotTrackedTxn(t) && Math.abs(Number(t.qty)||0)>=0.0005; });
-    _moves.sort(function(a,b){ var da=a.date||'',db=b.date||''; if(da!==db) return da<db?-1:1; return txnSortTime(a)-txnSortTime(b); });
-    var _oh=0;
-    _moves.forEach(function(t){
-      var sgn=_txnSigned(t);
-      _oh=Math.round((_oh+sgn)*1000)/1000;
-      var e=_effectiveTxnLots(t);
-      if(e&&!e.unassigned) return; // lotted → moves on-hand but isn't an Unknown-bucket row
-      recs.push({t:t, qty:Math.abs(Number(t.qty)||0), out:sgn<0, source:'', running:_oh});
+    // Show the WHOLE unlotted-movement history for this product with a running
+    // balance that ENDS exactly on the Unknown lot # the Items tab shows
+    // (QuickBooks on-hand − assigned lots, e.g. -210). We anchor it: the running
+    // starts from an opening balance (the stock/lotted receipts that existed
+    // before the first unlotted movement) and each unlotted movement steps it,
+    // so the newest row lands on the current Unknown figure. A row turning red is
+    // where the balance crosses below zero.
+    var _umoves=transactions.filter(function(t){
+      if(!t||t.itemId!==itemId||!_lotTrackedTxn(t)||Math.abs(Number(t.qty)||0)<0.0005) return false;
+      var e=_effectiveTxnLots(t); return !(e&&!e.unassigned); // keep only unlotted
+    });
+    _umoves.sort(function(a,b){ var da=a.date||'',db=b.date||''; if(da!==db) return da<db?-1:1; return txnSortTime(a)-txnSortTime(b); });
+    var _sumSigned=0; _umoves.forEach(function(t){ _sumSigned+=_txnSigned(t); });
+    _sumSigned=Math.round(_sumSigned*1000)/1000;
+    var _nbU=_lotNetBreakdown(it);
+    _unkTarget=_nbU?Math.round((_nbU.unknown)*1000)/1000:0; // the Unknown lot # (e.g. -210)
+    _unkOpen=Math.round((_unkTarget-_sumSigned)*1000)/1000; // opening so the series ends on target
+    var _run=_unkOpen;
+    _umoves.forEach(function(t){
+      var sgn=_txnSigned(t); _run=Math.round((_run+sgn)*1000)/1000;
+      recs.push({t:t, qty:Math.abs(Number(t.qty)||0), out:sgn<0, source:'', running:_run});
     });
   } else {
     transactions.forEach(function(t){
@@ -21172,8 +21178,8 @@ function viewLotHistory(itemId, lotKey){
   // Unknown view: the running balance is the PRODUCT's on-hand replayed over its
   // whole history, so you can see exactly which shipment takes it below zero.
   var _unkNote=isUnknown
-    ? '<div style="margin-top:8px;font-size:12.5px;color:var(--muted);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;max-width:760px">'
-      +'Every movement with <b>no lot #</b> is listed below, oldest at the bottom. The <b>Running balance</b> column is the product\'s total on-hand at that point — lotted receipts lift it even though they aren\'t listed — so a row turning <b style="color:#c23b33">red</b> is where a shipment drove the product below zero.'
+    ? '<div style="margin-top:8px;font-size:12.5px;color:var(--muted);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;max-width:780px">'
+      +'Every movement with <b>no lot #</b> is listed below, newest first. The running balance starts from an <b>opening balance of '+fmtNum2(_unkOpen)+' lbs</b> (stock before the first movement here) and ends on the current <b>Unknown lot # of '+fmtNum2(_unkTarget)+' lbs</b> — matching the Items tab. A row turning <b style="color:#c23b33">red</b> is where the balance crosses below zero.'
       +'</div>'
     : '';
   body.innerHTML=''
@@ -21192,7 +21198,7 @@ function viewLotHistory(itemId, lotKey){
         +tile(isUnknown?'Unlotted movements':'Movements', recs.length, '')
         +tile(isUnknown?'Unlotted in':'Received in', fmtNum2(totIn), '#1a7a3c')
         +tile(isUnknown?'Unlotted out':'Shipped out', fmtNum2(totOut), '#c23b33')
-        +(isUnknown?tile('Product on hand now', fmtNum2(_oh), (_oh<-0.0005)?'#c23b33':''):tile('Net balance', fmtNum2(net), ''))
+        +(isUnknown?tile('Ending balance (Unknown #)', fmtNum2(_unkTarget), (_unkTarget<-0.0005)?'#c23b33':''):tile('Net balance', fmtNum2(net), ''))
       +'</div>'
       +'<table class="txn-table"><thead><tr><th>Date</th><th>Transaction</th><th>Type</th><th style="text-align:right">In</th><th style="text-align:right">Out</th><th style="text-align:right">'+(isUnknown?'Running balance':'Running')+'</th><th>Lot source</th></tr></thead><tbody>'+rows+'</tbody></table>';
   }

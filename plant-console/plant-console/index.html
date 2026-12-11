@@ -23244,41 +23244,43 @@ function _lotNetBreakdown(it){
   function ensure(lot){ var k=String(lot).trim().toUpperCase(); if(!rec[k]){ rec[k]={lot:lot,inQty:0,outQty:0,base:(base&&base.map[k]?base.map[k].qty:0),hasBase:!!(base&&base.map[k])}; order.push(k); } return rec[k]; }
   // Seed baseline lots first so a baseline lot with no later movement still shows.
   if(base){ Object.keys(base.map).forEach(function(k){ ensure(base.map[k].lot); }); }
-  var preNow={}; // live signed net of pre-cutoff-dated real-lot movements, per lot
+  // preNow: per-lot signed net of movements dated ON/BEFORE the baseline (these
+  // are "summarized" by the declaration). hasPost: lots with movements AFTER it.
+  var preNow={}, hasPost={};
   transactions.forEach(function(t){
     if(t.itemId!==it.id||!_lotTrackedTxn(t)) return;
     var d=String(t.date||'');
     var e=_effectiveTxnLots(t); if(!e) return;
     var sign=_txnSigned(t)<0?-1:1;
-    // WHOLE-PRODUCT cutoff: once a baseline is set, EVERY movement on or before
-    // its date is summarized by the declared breakdown — nothing before it is
-    // re-counted, for ANY lot. This is what makes the breakdown predictable:
-    // "what you declared, plus movements after the baseline." Pre-cutoff
-    // movements are tallied into preNow (not dropped) so the catch-up below can
-    // tell apart the ones summarized by the baseline from ones added AFTER it (a
-    // receipt whose QB date was moved back).
     var pre=!!(base && base.at && d<=base.at);
-    e.lots.forEach(function(l){ if(_isUnknownLotName(l.lot)) return; var q=Math.abs(Number(l.qty)||0);
-      if(pre){ var k=String(l.lot).trim().toUpperCase(); if(!preNow[k]) preNow[k]={lot:l.lot,net:0}; preNow[k].net+=sign*q; return; }
-      var r=ensure(l.lot); if(sign>0) r.inQty+=q; else r.outQty+=q; });
+    e.lots.forEach(function(l){ if(_isUnknownLotName(l.lot)) return; var q=Math.abs(Number(l.qty)||0); var k=String(l.lot).trim().toUpperCase();
+      if(pre){ if(!preNow[k]) preNow[k]={lot:l.lot,net:0,at:''}; preNow[k].net+=sign*q; if(d>preNow[k].at) preNow[k].at=d; return; }
+      hasPost[k]=1; var r=ensure(l.lot); if(sign>0) r.inQty+=q; else r.outQty+=q; });
   });
-  // Catch-up: a real-lot movement dated on/before the cutoff but NOT present when
-  // the baseline was set (its live pre-cutoff net differs from the saved
-  // snapshot) is genuinely new — e.g. a receipt whose QB date was moved back
-  // after syncing — so it must count toward its lot instead of vanishing into
-  // Unknown. Applies to every lot (declared or not). Only runs for baselines that
-  // stored the snapshot (baselinePreCut); older baselines fall back to the plain
-  // cutoff above, unchanged, until they're re-saved.
-  if(base && base.preCut){
-    var snap=base.preCut, keys={}; Object.keys(preNow).forEach(function(k){ keys[k]=1; }); Object.keys(snap).forEach(function(k){ keys[k]=1; });
-    Object.keys(keys).forEach(function(k){
-      var now=preNow[k]?preNow[k].net:0, was=Number(snap[k])||0, adj=Math.round((now-was)*1000)/1000;
-      if(Math.abs(adj)<0.0005) return;
-      var nm=(preNow[k]&&preNow[k].lot)||(base.map[k]&&base.map[k].lot)||k;
-      var r=ensure(nm); if(adj>0) r.inQty+=adj; else r.outQty+=(-adj);
-    });
+  if(base){
+    // (1) OPENING for an undeclared lot that has post-baseline movements: seed its
+    // pre-baseline balance. Stock received before the baseline and shipped after
+    // then nets correctly to 0 instead of a false negative (the classic case:
+    // receipt on Dec 9, baseline Dec 10, shipment Dec 11).
+    Object.keys(hasPost).forEach(function(k){ if(base.map[k]) return; if(preNow[k]) rec[k].base += preNow[k].net; });
   }
-  var rows=order.map(function(k){ var r=rec[k]; r.net=Math.round((r.base+r.inQty-r.outQty)*1000)/1000; return r; });
+  var netOf=function(r){ return r.base + r.inQty - r.outQty; };
+  if(base){
+    // (2) Surface summarized undeclared lots (only pre-baseline movements, still
+    // holding stock) up to the remaining on-hand HEADROOM — newest first. A
+    // clean product reconciles to 0 Unknown; an over-declared product (lots
+    // already sum to on-hand, no headroom) keeps them summarized, so it never
+    // goes over. Never surfaces a lot past what's actually on hand.
+    var lotsNow=order.reduce(function(t,k){ return t+netOf(rec[k]); },0);
+    var headroom=Math.round((_itemQbQty(it)-lotsNow)*1000)/1000;
+    if(headroom>0.0005){
+      Object.keys(preNow)
+        .filter(function(k){ return !base.map[k] && !hasPost[k] && preNow[k].net>0.0005; })
+        .sort(function(a,b){ return String(preNow[b].at).localeCompare(String(preNow[a].at)) || (preNow[b].net-preNow[a].net); })
+        .forEach(function(k){ if(headroom<=0.0005) return; var give=Math.min(preNow[k].net, headroom); ensure(preNow[k].lot).base += give; headroom=Math.round((headroom-give)*1000)/1000; });
+    }
+  }
+  var rows=order.map(function(k){ var r=rec[k]; r.net=Math.round(netOf(r)*1000)/1000; return r; });
   var lotsTotal=rows.reduce(function(t,r){ return t+r.net; },0), qb=_itemQbQty(it);
   return {rows:rows, lotsTotal:Math.round(lotsTotal*1000)/1000, unknown:Math.round((qb-lotsTotal)*1000)/1000, qb:qb, hasBaseline:!!base};
 }
@@ -23765,33 +23767,21 @@ function _lotBalancesAsOf(itemId, asOfDate){
   if(_lotBalAsOfCache.v!==ver) _lotBalAsOfCache={v:ver,m:{}};
   var key=itemId+'|'+(asOfDate||'');
   if(_lotBalAsOfCache.m[key]) return _lotBalAsOfCache.m[key];
-  var base=_lotBaselineOf(itemId)||{map:{},at:''};
-  var at=base.at?String(base.at):'';
+  // Availability for a shipment = each lot's own ledger balance up to that date:
+  // received minus shipped, floored at 0. Simple and matches the lot history
+  // modal — a lot can be shipped from if it has received more than it's shipped
+  // out by the ship date. (The baseline affects the Items-tab split, not whether
+  // a physical lot has stock to pull from.)
   var bal={};
-  if(base.map) Object.keys(base.map).forEach(function(k){ bal[k]={lot:base.map[k].lot, qty:Number(base.map[k].qty)||0}; });
-  var preNow={}; // live pre-cutoff net per lot (catch-up)
   transactions.forEach(function(t){
     if(!t||t.itemId!==itemId||!_lotTrackedTxn(t)) return;
     var d=String(t.date||'');
     if(asOfDate && d.slice(0,10)>asOfDate) return;   // after the ship date → ignore
     var e=_effectiveTxnLots(t); if(!e||e.unassigned||!e.lots) return;
     var sign=_txnSigned(t)<0?-1:1;
-    var pre=!!(at && d<=at);
     e.lots.forEach(function(l){ if(_isUnknownLotName(l.lot)) return; var k=String(l.lot||'').trim().toUpperCase(); if(!k) return; var q=Math.abs(Number(l.qty)||0);
-      if(pre){ if(!preNow[k]) preNow[k]={lot:l.lot,net:0}; preNow[k].net += sign*q; return; } // summarized by baseline
       if(!bal[k]) bal[k]={lot:l.lot,qty:0}; bal[k].qty += sign*q; });
   });
-  // Catch up receipts added/backdated after the baseline, for ANY lot (see
-  // _lotNetBreakdown). Only when the ship date is on/after the baseline.
-  if(base.preCut && (!asOfDate || asOfDate>=at)){
-    var snap=base.preCut, keys={}; Object.keys(preNow).forEach(function(k){ keys[k]=1; }); Object.keys(snap).forEach(function(k){ keys[k]=1; });
-    Object.keys(keys).forEach(function(k){
-      var now=preNow[k]?preNow[k].net:0, was=Number(snap[k])||0, adj=Math.round((now-was)*1000)/1000;
-      if(Math.abs(adj)<0.0005) return;
-      var nm=(preNow[k]&&preNow[k].lot)||(base.map[k]&&base.map[k].lot)||k;
-      if(!bal[k]) bal[k]={lot:nm,qty:0}; bal[k].qty += adj;
-    });
-  }
   Object.keys(bal).forEach(function(k){ bal[k].qty=Math.max(0, Math.round(bal[k].qty*1000)/1000); });
   _lotBalAsOfCache.m[key]=bal; return bal;
 }

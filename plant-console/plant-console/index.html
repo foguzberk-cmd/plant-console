@@ -23900,6 +23900,7 @@ function openTxnLotMenu(inp,txnId){
   var m=document.createElement('div'); m.id='txnLotMenu'; m.setAttribute('data-for',txnId); m.setAttribute('role','listbox');
   var r=(inp.closest('.lot-combo')||inp).getBoundingClientRect(), z=_uiZoom();
   m.style.cssText='position:fixed;z-index:1600;left:'+(r.left/z)+'px;top:'+((r.bottom+3)/z)+'px;min-width:'+(Math.max(r.width/z,240))+'px;max-height:300px;overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:10px;box-shadow:0 12px 32px rgba(0,0,0,.18);padding:4px 0';
+  m._reposition=function(){ _positionTxnLotMenu(m); };
   m.onmousedown=function(e){ e.preventDefault(); }; // keep focus in the box while picking
   m.onclick=function(e){ e.stopPropagation(); };
   m._opts=opts; m._inp=inp; m._txnId=txnId;
@@ -23907,6 +23908,27 @@ function openTxnLotMenu(inp,txnId){
   // a value already in the box (a saved lot) shouldn't hide the other choices
   filterTxnLotMenu(inp.value && opts.some(function(o){ return String(o.v).toLowerCase()===String(inp.value).trim().toLowerCase(); })?'':inp.value);
   setTimeout(function(){ document.addEventListener('click',function close(){ var x=document.getElementById('txnLotMenu'); if(x) x.remove(); document.removeEventListener('click',close); }); },0);
+}
+// Keep the lot drop-down on screen: if there isn't room below the box (the
+// "needs lot #" footer sits at the very bottom of the window), flip it to open
+// upward, and always cap its height to the space available so the whole list is
+// reachable by scrolling inside it instead of running off the viewport.
+function _positionTxnLotMenu(m){
+  if(!m||!m._inp||!m._inp.isConnected) return;
+  var z=_uiZoom();
+  var r=(m._inp.closest('.lot-combo')||m._inp).getBoundingClientRect();
+  var vpH=window.innerHeight*z, vpW=window.innerWidth*z, margin=8;
+  var spaceBelow=vpH-r.bottom-margin, spaceAbove=r.top-margin;
+  var prevMax=m.style.maxHeight; m.style.maxHeight='none';
+  var natH=m.getBoundingClientRect().height, natW=m.getBoundingClientRect().width;
+  var below=(natH<=spaceBelow)||(spaceBelow>=spaceAbove);
+  var maxV=Math.max(120, below?spaceBelow:spaceAbove);
+  var useH=Math.min(natH, maxV);
+  var topV=below?(r.bottom+3):(r.top-3-useH);
+  var leftV=Math.min(r.left, vpW-Math.max(natW,240)-margin); if(leftV<margin) leftV=margin;
+  m.style.left=(leftV/z)+'px';
+  m.style.top=(Math.max(margin, topV)/z)+'px';
+  m.style.maxHeight=(maxV/z)+'px';
 }
 function filterTxnLotMenu(q){
   var m=document.getElementById('txnLotMenu'); if(!m) return;
@@ -23933,6 +23955,7 @@ function filterTxnLotMenu(q){
     b.onmouseenter=function(){ b.style.background='var(--bg)'; }; b.onmouseleave=function(){ b.style.background='none'; };
     b.onclick=function(){ var v=b.getAttribute('data-v'), inp=m._inp; m.remove(); inp.value=v; saveTxnLot(m._txnId,v,inp); };
   });
+  _positionTxnLotMenu(m);
 }
 window.filterTxnLotMenu=filterTxnLotMenu;
 window.openTxnLotMenu=openTxnLotMenu;

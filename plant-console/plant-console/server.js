@@ -4161,6 +4161,13 @@ self.addEventListener('fetch',e=>{
       const baselineAt = mode === 'baseline'
         ? (/^\d{4}-\d{2}-\d{2}$/.test(String(body.baselineAt || '')) ? String(body.baselineAt) : new Date().toISOString().slice(0, 10))
         : null;
+      // baselinePreCut: per-lot snapshot (LOTKEY -> signed net) of this product's
+      // pre-cutoff movements at set time. Lets the client later tell a receipt
+      // that was added/backdated AFTER the baseline apart from the history the
+      // baseline already summarized, so a known lot # never lands in "Unknown".
+      const baselinePreCut = (mode === 'baseline' && body.baselinePreCut && typeof body.baselinePreCut === 'object' && !Array.isArray(body.baselinePreCut))
+        ? Object.keys(body.baselinePreCut).reduce((o, k) => { const kk = String(k).trim().toUpperCase().slice(0, 60); const v = Number(body.baselinePreCut[k]); if (kk && isFinite(v)) o[kk] = Math.round(v * 1000) / 1000; return o; }, {})
+        : null;
       const merged = {};
       (Array.isArray(body.lots) ? body.lots : []).forEach(l => {
         const lot = String((l && l.lot) || '').trim().slice(0, 60); const qty = Number(l && l.qty);
@@ -4215,7 +4222,7 @@ self.addEventListener('fetch',e=>{
       let saved = null;
       await updateSharedData(async (current) => {
         const all = Object.assign({}, current.itemLots || {});
-        all[itemId] = Object.assign({ lots, updatedAt: new Date().toISOString(), by: session.name || session.email || '' }, mode ? { mode } : {}, baselineAt ? { baselineAt } : {});
+        all[itemId] = Object.assign({ lots, updatedAt: new Date().toISOString(), by: session.name || session.email || '' }, mode ? { mode } : {}, baselineAt ? { baselineAt } : {}, baselinePreCut ? { baselinePreCut } : {});
         saved = all[itemId];
         return { data: Object.assign({}, current, { itemLots: all }) };
       });

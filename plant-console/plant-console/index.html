@@ -23707,6 +23707,32 @@ function _lotReceivedDate(itemId, lot){
   var m=_receivedLotsIndex()[itemId]; if(!m) return null;
   var r=m[String(lot||'').trim().toUpperCase()]; return r?(r.at||null):null;
 }
+// Per-lot BALANCE for a product as of a given date (YYYY-MM-DD). Same model as
+// _lotNetBreakdown — baseline seed + post-baseline movements, whole-product
+// cutoff — but only counts movements dated on or before asOfDate, so a lot that
+// was fully shipped out by that date reads 0 (sold out) and won't be offered.
+var _lotBalAsOfCache={v:'',m:{}};
+function _lotBalancesAsOf(itemId, asOfDate){
+  var ver=_txnLotsVer+'|'+(orders||[]).length+'|'+transactions.length;
+  if(_lotBalAsOfCache.v!==ver) _lotBalAsOfCache={v:ver,m:{}};
+  var key=itemId+'|'+(asOfDate||'');
+  if(_lotBalAsOfCache.m[key]) return _lotBalAsOfCache.m[key];
+  var base=_lotBaselineOf(itemId)||{map:{},at:''};
+  var at=base.at?String(base.at):'';
+  var bal={};
+  if(base.map) Object.keys(base.map).forEach(function(k){ bal[k]={lot:base.map[k].lot, qty:Number(base.map[k].qty)||0}; });
+  transactions.forEach(function(t){
+    if(!t||t.itemId!==itemId||!_lotTrackedTxn(t)) return;
+    var d=String(t.date||'');
+    if(asOfDate && d.slice(0,10)>asOfDate) return;   // after the ship date → ignore
+    if(at && d<=at) return;                            // on/before baseline → summarized by it
+    var e=_effectiveTxnLots(t); if(!e||e.unassigned||!e.lots) return;
+    var sign=_txnSigned(t)<0?-1:1;
+    e.lots.forEach(function(l){ if(_isUnknownLotName(l.lot)) return; var k=String(l.lot||'').trim().toUpperCase(); if(!k) return; if(!bal[k]) bal[k]={lot:l.lot,qty:0}; bal[k].qty += sign*Math.abs(Number(l.qty)||0); });
+  });
+  Object.keys(bal).forEach(function(k){ bal[k].qty=Math.round(bal[k].qty*1000)/1000; });
+  _lotBalAsOfCache.m[key]=bal; return bal;
+}
 // Can this lot go on this line? Only SHIPMENT (outgoing) lines are restricted:
 // the lot must have been received on or before the shipment's date. Incoming
 // lines (receiving) are where lots are created, so they're never restricted.
@@ -23733,10 +23759,33 @@ function _lotSuggestionsTxn(t){
   var m=_receivedLotsIndex()[t&&t.itemId]||{};
   var incoming=!!(t && _txnSigned(t)>0);
   var ship=String(t&&t.date||'').slice(0,10);
-  Object.keys(m).map(function(k){ return m[k]; })
-    .filter(function(r){ return incoming || !ship || !r.at || r.at<=ship; })
-    .sort(function(a,b){ return String(b.at).localeCompare(String(a.at)) || String(b.lot).localeCompare(String(a.lot),undefined,{numeric:true}); })
-    .forEach(function(r){ list.push({v:r.lot,label:'This product · received '+(r.at||'—')}); });
+  if(incoming){
+    // Receiving line: lots are created here, so show every received lot for
+    // reference (and a new one can be typed).
+    Object.keys(m).map(function(k){ return m[k]; })
+      .sort(function(a,b){ return String(b.at).localeCompare(String(a.at)) || String(b.lot).localeCompare(String(a.lot),undefined,{numeric:true}); })
+      .forEach(function(r){ list.push({v:r.lot,label:'This product · received '+(r.at||'—')}); });
+    return list;
+  }
+  // Shipment line: only lots that still have stock AS OF the ship date — a lot
+  // that's sold out by then isn't shippable, so don't offer it. Keep the lot
+  // already on this line even if it now reads 0, so an existing pick stays set.
+  var bal=_lotBalancesAsOf(t&&t.itemId, ship);
+  var cur=''; var e0=_effectiveTxnLots(t); if(e0&&!e0.unassigned&&e0.source==='txn'&&e0.lots.length===1) cur=String(e0.lots[0].lot||'').trim().toUpperCase();
+  var keys={}; Object.keys(bal).forEach(function(k){ keys[k]=1; }); Object.keys(m).forEach(function(k){ keys[k]=1; });
+  Object.keys(keys)
+    .filter(function(k){
+      var recAt=m[k]?m[k].at:null;
+      if(ship && recAt && recAt>ship) return false;            // not received yet
+      var q=bal[k]?bal[k].qty:0;
+      return q>0.0005 || k===cur;                               // in stock, or already on this line
+    })
+    .sort(function(a,b){ var ra=m[a]?m[a].at:'', rb=m[b]?m[b].at:''; return String(rb).localeCompare(String(ra)) || String((m[b]||bal[b]||{}).lot||'').localeCompare(String((m[a]||bal[a]||{}).lot||''),undefined,{numeric:true}); })
+    .forEach(function(k){
+      var lotName=(m[k]&&m[k].lot)||(bal[k]&&bal[k].lot)||k;
+      var q=bal[k]?bal[k].qty:0;
+      list.push({v:lotName,label:'This product · '+fmtNum2(Math.max(0,q))+' lbs left'});
+    });
   return list;
 }
 // ===== Order-form Lot # box: restrict to THIS product's in-stock lots + Unknown =====

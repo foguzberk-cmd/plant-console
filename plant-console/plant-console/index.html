@@ -4846,10 +4846,14 @@ async function matchOrdersWithQuickBooks(){
         var name=((inv.CustomerRef&&inv.CustomerRef.name)||'').trim().toLowerCase();
         return name && (name.indexOf(custNameLower)>=0 || custNameLower.indexOf(name)>=0);
       });
+      // Leftover duplicate of an order that already shipped? Point at the fix.
+      var _dupOf=_findShippedDuplicateOf(o);
       // Was there a same-customer, right-date invoice that we skipped only
       // because every product on it is already claimed by another order?
       var _datedClaimed=anyForCustomer.filter(function(inv){ return inv.TxnDate && inv.TxnDate>=o.date && _usedInvProds[_normInvNum(inv.DocNumber)]; });
-      if(_datedClaimed.length){
+      if(_dupOf){
+        diagnostics.push(o.customer+': looks like a duplicate of an order already shipped on Invoice #'+(_dupOf.invoiceDocNumber||'?')+' — use the "⧉ Duplicate" button on this order to clear it (no inventory change)');
+      } else if(_datedClaimed.length){
         var _dc=_datedClaimed.sort(function(a,b){ return (a.TxnDate||'')<(b.TxnDate||'')?-1:1; })[0];
         diagnostics.push(o.customer+': invoice #'+(_dc.DocNumber||'?')+' is already tied to another order for the same customer, and its remaining products/quantity don\'t cover this one — looks like a separate shipment not invoiced on its own in QuickBooks yet');
       } else if(anyForCustomer.length){
@@ -6314,6 +6318,7 @@ function _renderOrderRow(o){
     +'<span style="flex-shrink:0;display:flex;gap:4px;padding-top:2px">'
       +'<button title="Print this order" onclick="event.stopPropagation();printOrders([\''+esc(o.id)+'\'],\''+esc((o.customer||'Order')+' — '+(o.date||''))+'\')" style="border:0;background:transparent;cursor:pointer;padding:4px;color:var(--muted)">🖨</button>'
       +'<button title="Edit" onclick="event.stopPropagation();_ordersEditingId=\''+esc(o.id)+'\';_renderOrdersWeekSummary()" style="border:0;background:transparent;cursor:pointer;padding:4px;color:var(--muted)">✎</button>'
+      +(_findShippedDuplicateOf(o)?'<button title="This order already shipped under another invoice — remove this leftover duplicate (no inventory change)" onclick="event.stopPropagation();dismissDuplicateOrder(\''+esc(o.id)+'\')" style="border:1px solid #cdb4e0;background:#f6f0fb;cursor:pointer;padding:3px 7px;border-radius:7px;font-size:10.5px;font-weight:700;color:#6b3fa0;white-space:nowrap">⧉ Duplicate</button>':'')
       +'<button title="Delete" onclick="event.stopPropagation();deleteOrder(\''+esc(o.id)+'\')" style="border:0;background:transparent;cursor:pointer;padding:4px;color:#b8460b">🗑</button>'
     +'</span>'
   +'</div>';
@@ -7199,8 +7204,40 @@ window.submitEditOrder=submitEditOrder;
 // Delete — same dedicated-tombstoned-endpoint pattern as deleteScaleLog,
 // with an optimistic local removal plus a guard so a pull that's already
 // in flight can't silently bring the deleted order back.
+// Find an already-shipped order (tied to a QuickBooks invoice) that this
+// unshipped order is a duplicate of — same customer and mostly the same
+// products. Used to confirm a safe "dismiss duplicate" and to flag leftovers
+// during matching.
+function _findShippedDuplicateOf(o){
+  if(!o || !o.customer) return null;
+  var cust=o.customer.trim().toLowerCase(), oKeys=_orderProdKeys(o), oArr=Object.keys(oKeys);
+  if(!oArr.length) return null;
+  var best=null;
+  orders.forEach(function(s){
+    if(!s || !s.shipped || !s.invoiceDocNumber || s.id===o.id) return;
+    if((s.customer||'').trim().toLowerCase()!==cust) return;
+    var sKeys=_orderProdKeys(s), overlap=oArr.filter(function(k){ return sKeys[k]; }).length;
+    if(!overlap) return;
+    var frac=overlap/oArr.length;
+    if(!best || frac>best.frac) best={order:s,frac:frac};
+  });
+  return (best && best.frac>=0.5)?best.order:null;
+}
+async function dismissDuplicateOrder(id){
+  var o=orders.find(function(x){return x.id===id;}); if(!o) return;
+  var dup=_findShippedDuplicateOf(o);
+  var msg=dup
+    ? 'This order already shipped as QuickBooks Invoice #'+(dup.invoiceDocNumber||'?')+(dup.poNumber?' · '+dup.poNumber:'')+' for '+(o.customer||'this customer')+'.\n\nRemove this leftover duplicate from Received Orders? Nothing in inventory changes — the shipped order already handled it.'
+    : 'Remove this order from Received Orders as a duplicate? Nothing in inventory changes.\n\nNote: I could not find a matching shipped order for '+(o.customer||'this customer')+' — make sure it really did ship first.';
+  if(!confirm(msg)) return;
+  _doDeleteOrder(id);
+}
+window.dismissDuplicateOrder=dismissDuplicateOrder;
 async function deleteOrder(id){
   if(!confirm('Delete this order?')) return;
+  return _doDeleteOrder(id);
+}
+async function _doDeleteOrder(id){
   _deletedOrderIds[id]=true;
   var removedIdx=orders.findIndex(function(o){return o.id===id;});
   var removed=removedIdx>=0?orders[removedIdx]:null;

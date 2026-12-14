@@ -4691,6 +4691,23 @@ function _orderProdKeys(o){ var set={}; _orderLinesOf(o).forEach(function(l){ [l
 function _invProdKeys(inv){ var set={}; var lines=(inv&&inv._full&&inv._full.Line)||(inv&&inv.Line)||[]; lines.forEach(function(line){ var d=line&&line.SalesItemLineDetail; var nm=d&&d.ItemRef&&(d.ItemRef.name||''); var k=_lotNormProd(nm); if(k) set[k]=1; }); return set; }
 function _coverageFrac(oKeys,iKeys){ var tot=0,hit=0; Object.keys(oKeys).forEach(function(k){ tot++; if(iKeys[k]) hit++; }); return tot?hit/tot:0; }
 function _newProdCount(oKeys,iKeys,claimed){ var n=0; Object.keys(oKeys).forEach(function(k){ if(iKeys[k] && !(claimed&&claimed[k])) n++; }); return n; }
+function _parseQtyNum(s){ var m=String(s==null?'':s).match(/-?\d+(\.\d+)?/); return m?Number(m[0]):0; }
+function _orderQtyByProd(o){ var map={}; _orderLinesOf(o).forEach(function(l){ var k=_lotNormProd(l&&l.product)||_lotNormProd(l&&l.description); if(!k) return; map[k]=(map[k]||0)+_parseQtyNum(l&&l.quantity); }); return map; }
+function _invQtyByProd(inv){ var map={}; var lines=(inv&&inv._full&&inv._full.Line)||(inv&&inv.Line)||[]; lines.forEach(function(line){ var d=line&&line.SalesItemLineDetail; if(!d) return; var k=_lotNormProd(d.ItemRef&&d.ItemRef.name); if(!k) return; map[k]=(map[k]||0)+Number(d.Qty||0); }); return map; }
+// Does this order fit in the invoice's REMAINING quantity (after earlier orders
+// claimed their share)? Used to tell a real second order billed on a combined
+// invoice (qty covers both) from a duplicate order (qty only covers one). A
+// product whose piece-count can't be read (weight-only, ranges) is treated
+// permissively so it never blocks a match on its own.
+function _qtyFits(oKeys,iKeys,oQty,iQty,claimedQty){
+  var ok=true;
+  Object.keys(oKeys).forEach(function(k){
+    if(!iKeys[k]) return;                       // product not on invoice — coverage handles it
+    var need=oQty[k]||0, have=(iQty[k]||0)-((claimedQty&&claimedQty[k])||0);
+    if(need>0.0005 && (iQty[k]||0)>0.0005 && have < need-0.5) ok=false;  // a real shortfall
+  });
+  return ok;
+}
 async function matchOrdersWithQuickBooks(){
   var toCheck=orders.filter(function(o){ return !o.shipped && o.customer && o.date; });
   if(!toCheck.length){ notify('Nothing to match — every order is already shipped.'); return; }
@@ -4754,10 +4771,11 @@ async function matchOrdersWithQuickBooks(){
   // always grabbed candidates[0] and never marked it taken. Seed it with the
   // invoices already tied to shipped orders so a fresh run won't reuse one of
   // those either, then mark each invoice as it's consumed below.
-  // Track, per invoice, which PRODUCT keys are already claimed by an order (not
-  // just whether the invoice was used at all). Seed from already-shipped orders.
-  var _usedInvProds={};
-  orders.forEach(function(o){ if(o && o.shipped && o.invoiceDocNumber){ var num=_normInvNum(o.invoiceDocNumber); var m=_usedInvProds[num]||(_usedInvProds[num]={}); var ok=_orderProdKeys(o); Object.keys(ok).forEach(function(k){ m[k]=true; }); } });
+  // Track, per invoice, which PRODUCT keys and how much QUANTITY are already
+  // claimed by an order (not just whether the invoice was used). Seed from
+  // already-shipped orders so a fresh run doesn't re-use their share.
+  var _usedInvProds={}, _usedInvQty={};
+  orders.forEach(function(o){ if(o && o.shipped && o.invoiceDocNumber){ var num=_normInvNum(o.invoiceDocNumber); var m=_usedInvProds[num]||(_usedInvProds[num]={}); var mq=_usedInvQty[num]||(_usedInvQty[num]={}); var ok=_orderProdKeys(o), oq=_orderQtyByProd(o); Object.keys(ok).forEach(function(k){ m[k]=true; }); Object.keys(oq).forEach(function(k){ mq[k]=(mq[k]||0)+oq[k]; }); } });
   for(var i=0;i<toCheck.length;i++){
     var o=toCheck[i];
     var custNameLower=o.customer.trim().toLowerCase();
@@ -4780,11 +4798,16 @@ async function matchOrdersWithQuickBooks(){
     // only if this order brings NEW products it covers (QuickBooks combined both
     // orders onto one invoice) — which still blocks the old bug of a duplicate
     // order grabbing the same invoice when it adds no new products.
-    var _oKeys=_orderProdKeys(o);
+    var _oKeys=_orderProdKeys(o), _oQty=_orderQtyByProd(o);
     var picks=candidates.map(function(inv){
-      var num=_normInvNum(inv.DocNumber), iKeys=_invProdKeys(inv), claimed=_usedInvProds[num]||null;
-      return {inv:inv, num:num, iKeys:iKeys, fresh:!claimed, newCount:_newProdCount(_oKeys,iKeys,claimed), cov:_coverageFrac(_oKeys,iKeys), date:inv.TxnDate||''};
-    }).filter(function(p){ return p.fresh || p.newCount>0; });
+      var num=_normInvNum(inv.DocNumber), iKeys=_invProdKeys(inv), iQty=_invQtyByProd(inv), claimed=_usedInvProds[num]||null, claimedQ=_usedInvQty[num]||null;
+      return {inv:inv, num:num, iKeys:iKeys, iQty:iQty, fresh:!claimed, newCount:_newProdCount(_oKeys,iKeys,claimed), cov:_coverageFrac(_oKeys,iKeys), qtyFits:_qtyFits(_oKeys,iKeys,_oQty,iQty,claimedQ), date:inv.TxnDate||''};
+    }).filter(function(p){
+      // Fresh invoice → ok. A used one is only eligible if this order adds NEW
+      // products (combined invoice, different items) OR there's QUANTITY room
+      // left for its shared products (combined invoice, same items, bigger qty).
+      return p.fresh || p.newCount>0 || (p.cov>=0.5 && p.qtyFits);
+    });
     picks.sort(function(a,b){
       if(a.fresh!==b.fresh) return a.fresh?-1:1;     // fresh invoices first
       if(b.cov!==a.cov) return b.cov-a.cov;          // then best product coverage
@@ -4793,8 +4816,8 @@ async function matchOrdersWithQuickBooks(){
     });
     if(picks.length){
       var match=picks[0].inv;
-      var _mNum=picks[0].num, _mKeys=picks[0].iKeys, _mClaim=_usedInvProds[_mNum]||(_usedInvProds[_mNum]={});
-      Object.keys(_oKeys).forEach(function(k){ if(_mKeys[k]) _mClaim[k]=true; }); // claim this order's covered products
+      var _mNum=picks[0].num, _mKeys=picks[0].iKeys, _mClaim=_usedInvProds[_mNum]||(_usedInvProds[_mNum]={}), _mClaimQ=_usedInvQty[_mNum]||(_usedInvQty[_mNum]={});
+      Object.keys(_oKeys).forEach(function(k){ if(_mKeys[k]){ _mClaim[k]=true; _mClaimQ[k]=(_mClaimQ[k]||0)+(_oQty[k]||0); } }); // claim this order's covered products + quantity
 
       // Send the FULL existing record, not just the new fields — the
       // save-order endpoint replaces date/customer/driver/lines with
@@ -4828,7 +4851,7 @@ async function matchOrdersWithQuickBooks(){
       var _datedClaimed=anyForCustomer.filter(function(inv){ return inv.TxnDate && inv.TxnDate>=o.date && _usedInvProds[_normInvNum(inv.DocNumber)]; });
       if(_datedClaimed.length){
         var _dc=_datedClaimed.sort(function(a,b){ return (a.TxnDate||'')<(b.TxnDate||'')?-1:1; })[0];
-        diagnostics.push(o.customer+': invoice #'+(_dc.DocNumber||'?')+' is already tied to another order for the same customer and doesn\'t list this order\'s products — looks like a separate shipment that isn\'t invoiced on its own in QuickBooks yet');
+        diagnostics.push(o.customer+': invoice #'+(_dc.DocNumber||'?')+' is already tied to another order for the same customer, and its remaining products/quantity don\'t cover this one — looks like a separate shipment not invoiced on its own in QuickBooks yet');
       } else if(anyForCustomer.length){
         var closest=anyForCustomer.sort(function(a,b){ return (b.TxnDate||'')<(a.TxnDate||'')?-1:1; })[0];
         diagnostics.push(o.customer+': found invoice #'+(closest.DocNumber||'?')+' dated '+(closest.TxnDate||'?')+' — but that\'s BEFORE the order date ('+o.date+'), so not counted as fulfilling it');

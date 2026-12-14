@@ -22954,21 +22954,24 @@ window.drvIgnoreInvoice=drvIgnoreInvoice;
 // that already shipped on a different invoice (QuickBooks billed one delivery on
 // two invoices). Find that shipped order — same customer, mostly the same
 // products — so the duplicate can be cleared without inventing a second delivery.
+function _daysBetween(a,b){ try{ return Math.round((new Date(a+'T00:00:00')-new Date(b+'T00:00:00'))/86400000); }catch(e){ return 999; } }
 function _findShippedOrderForInvoice(inv){
   if(!inv) return null;
   var cust=((inv.CustomerRef&&inv.CustomerRef.name)||'').trim().toLowerCase(); if(!cust) return null;
-  var iKeys=_invProdKeys(inv), iArr=Object.keys(iKeys); if(!iArr.length) return null;
+  var invDate=String(inv.TxnDate||'').slice(0,10);
+  // Match by customer + close date (not exact product names — the invoice uses
+  // full QuickBooks item names like "BOXED MEATS:BEEF TENDERLOIN SUKARNE" while
+  // the order uses short ones like "TENDERLOIN", so a product-key compare misses
+  // real duplicates). The confirmation names the specific invoice so you decide.
   var best=null;
   orders.forEach(function(s){
     if(!s || !s.shipped || !s.invoiceDocNumber) return;
     if((s.customer||'').trim().toLowerCase()!==cust) return;
     if(_normInvNum(s.invoiceDocNumber)===_normInvNum(inv.DocNumber)) return; // that's its own invoice, not a dup
-    var sKeys=_orderProdKeys(s), overlap=iArr.filter(function(k){ return sKeys[k]; }).length;
-    if(!overlap) return;
-    var frac=overlap/iArr.length;
-    if(!best || frac>best.frac) best={order:s,frac:frac};
+    var dd=(invDate && s.date)?Math.abs(_daysBetween(invDate,s.date)):999;
+    if(dd<=7){ if(!best || dd<best.dd) best={order:s,dd:dd}; }
   });
-  return (best && best.frac>=0.5)?best.order:null;
+  return best?best.order:null;
 }
 async function dismissDuplicateInvoice(n){
   var inv=(_ino.rows||[]).find(function(i){ return String(i.DocNumber)===String(n); });

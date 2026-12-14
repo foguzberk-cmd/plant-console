@@ -23360,7 +23360,7 @@ function _lotsData(){
   var byItem={}, byLot={};
   function itemRec(id){ if(!byItem[id]){ var it=gyro[id]; byItem[id]={it:it,qb:_itemQbQty(it),lots:{},order:[],unlotted:[]}; } return byItem[id]; }
   function ensureLot(id,key){ var K=key.toUpperCase(); var rec=itemRec(id);
-    if(!rec.lots[K]){ rec.lots[K]={lot:key,inQ:0,outQ:0,recv:0,ship:0,onhand:0}; rec.order.push(K); }
+    if(!rec.lots[K]){ rec.lots[K]={lot:key,inQ:0,outQ:0,recv:0,ship:0,onhand:0,preNet:0,preAt:'',hasPost:false}; rec.order.push(K); }
     if(!byLot[K]){ byLot[K]={lot:key,recv:0,ship:0,products:{},shipTo:[]}; }
     if(!byLot[K].products[id]){ byLot[K].products[id]={it:gyro[id],recv:0,ship:0,onhand:0}; }
     return K; }
@@ -23387,9 +23387,32 @@ function _lotsData(){
       var q=Math.abs(Number(l.qty)||0);
       rec.lots[K][out?'outQ':'inQ']+=q; // legacy net (adjustments folded in)
       if(!isAdj){ rec.lots[K][out?'ship':'recv']+=q; byLot[K][out?'ship':'recv']+=q; byLot[K].products[t.itemId][out?'ship':'recv']+=q; } // lifetime received / shipped
-      if(!preBase){ var sgn=out?-q:q; rec.lots[K].onhand+=sgn; byLot[K].products[t.itemId].onhand+=sgn; } // baselined net on-hand (incl. adjustments)
+      var sgn=out?-q:q;
+      if(!preBase){ rec.lots[K].onhand+=sgn; byLot[K].products[t.itemId].onhand+=sgn; rec.lots[K].hasPost=true; } // baselined net on-hand (incl. adjustments)
+      else { rec.lots[K].preNet+=sgn; if(d>rec.lots[K].preAt) rec.lots[K].preAt=d; } // pre-baseline balance, held for the opening / headroom pass below
       if(out && !isAdj) byLot[K].shipTo.push({customer:_lotTxnCustomer(t),num:t.num||'',date:t.date||'',qty:q,docId:t.docId||''});
     });
+  });
+  // Reconcile on-hand the same way the Items tab does, so a lot that was received
+  // BEFORE the baseline and shipped AFTER it reads received − shipped (0), not a
+  // false negative — and so on-hand never needs a phantom "Adjusted" value.
+  Object.keys(byItem).forEach(function(id){
+    var bl=baseByItem[id]; if(!bl) return;            // no baseline → on-hand already = received − shipped
+    var rec=byItem[id], dmap=bl.map||{};
+    // (1) Opening: an undeclared lot with post-baseline movements gets its
+    // pre-baseline balance seeded, so a post shipment of pre-baseline stock nets right.
+    rec.order.forEach(function(K){ var r=rec.lots[K]; if(dmap[K]) return; if(r.hasPost && r.preNet){ r.onhand+=r.preNet; if(byLot[K]&&byLot[K].products[id]) byLot[K].products[id].onhand+=r.preNet; } });
+    // (2) Headroom: surface summarized undeclared lots still holding stock up to
+    // the remaining on-hand (newest first), never past it — so clean products
+    // reconcile and over-declared ones stay summarized.
+    var lotsNow=rec.order.reduce(function(a,K){ return a+(Number(rec.lots[K].onhand)||0); },0);
+    var headroom=Math.round((rec.qb-lotsNow)*1000)/1000;
+    if(headroom>0.0005){
+      rec.order.slice()
+        .filter(function(K){ var r=rec.lots[K]; return !dmap[K] && !r.hasPost && (r.preNet||0)>0.0005; })
+        .sort(function(a,b){ return String(rec.lots[b].preAt).localeCompare(String(rec.lots[a].preAt)) || ((rec.lots[b].preNet||0)-(rec.lots[a].preNet||0)); })
+        .forEach(function(K){ if(headroom<=0.0005) return; var give=Math.min(rec.lots[K].preNet, headroom); rec.lots[K].onhand+=give; if(byLot[K]&&byLot[K].products[id]) byLot[K].products[id].onhand+=give; headroom=Math.round((headroom-give)*1000)/1000; });
+    }
   });
   return {byItem:byItem,byLot:byLot};
 }

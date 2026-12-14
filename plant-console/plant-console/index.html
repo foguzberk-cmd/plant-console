@@ -22950,6 +22950,37 @@ async function drvIgnoreInvoice(n){
   }catch(e){ notify('Could not hide it: '+e.message,{kind:'error'}); }
 }
 window.drvIgnoreInvoice=drvIgnoreInvoice;
+// A QB invoice in "invoices without an order" can be a DUPLICATE of an order
+// that already shipped on a different invoice (QuickBooks billed one delivery on
+// two invoices). Find that shipped order — same customer, mostly the same
+// products — so the duplicate can be cleared without inventing a second delivery.
+function _findShippedOrderForInvoice(inv){
+  if(!inv) return null;
+  var cust=((inv.CustomerRef&&inv.CustomerRef.name)||'').trim().toLowerCase(); if(!cust) return null;
+  var iKeys=_invProdKeys(inv), iArr=Object.keys(iKeys); if(!iArr.length) return null;
+  var best=null;
+  orders.forEach(function(s){
+    if(!s || !s.shipped || !s.invoiceDocNumber) return;
+    if((s.customer||'').trim().toLowerCase()!==cust) return;
+    if(_normInvNum(s.invoiceDocNumber)===_normInvNum(inv.DocNumber)) return; // that's its own invoice, not a dup
+    var sKeys=_orderProdKeys(s), overlap=iArr.filter(function(k){ return sKeys[k]; }).length;
+    if(!overlap) return;
+    var frac=overlap/iArr.length;
+    if(!best || frac>best.frac) best={order:s,frac:frac};
+  });
+  return (best && best.frac>=0.5)?best.order:null;
+}
+async function dismissDuplicateInvoice(n){
+  var inv=(_ino.rows||[]).find(function(i){ return String(i.DocNumber)===String(n); });
+  var dup=inv?_findShippedOrderForInvoice(inv):null;
+  var who=inv?((inv.CustomerRef&&inv.CustomerRef.name)||'this customer'):'this customer';
+  var msg=dup
+    ? 'Invoice #'+n+' looks like a duplicate of the delivery already shipped on Invoice #'+(dup.invoiceDocNumber||'?')+(dup.poNumber?' · '+dup.poNumber:'')+' for '+who+'.\n\nHide it as a duplicate? Nothing in inventory changes, and it won\'t be listed here again.'
+    : 'Hide invoice #'+n+' as a duplicate? It won\'t be listed here again and nothing in inventory changes.';
+  if(!confirm(msg)) return;
+  return drvIgnoreInvoice(n); // same hide mechanism as "Not a delivery"
+}
+window.dismissDuplicateInvoice=dismissDuplicateInvoice;
 
 /* ===== Orders tab: QuickBooks invoices without an order (Nov 2026) ========
    Filled automatically by "Match with QuickBooks" (the invoices it fetched
@@ -23008,7 +23039,7 @@ function renderInoPanel(){
       +'<td><b>#'+esc(n)+'</b></td><td>'+esc(fmtDateUS(String(i.TxnDate||'').slice(0,10)))+'</td><td>'+esc((i.CustomerRef&&i.CustomerRef.name)||'')+'</td>'
       +'<td style="font-size:12px;color:var(--muted);max-width:260px">'+esc(items3(i))+'</td><td style="text-align:right">'+_drvMoney(i.TotalAmt)+'</td>'
       +'<td><select id="ino-inv-'+esc(n)+'" style="padding:5px 8px;border:1.5px solid var(--line);border-radius:7px;font-size:12.5px;background:var(--bg)">'+_drvDriverOptions()+'</select></td>'
-      +'<td style="white-space:nowrap"><button class="btn btn-sm btn-primary" onclick="drvAssignInvoices([\''+esc(n)+'\'],null,\'ino\')">Assign</button> <button class="btn btn-sm" onclick="drvIgnoreInvoice(\''+esc(n)+'\')">Not a delivery</button></td>'
+      +'<td style="white-space:nowrap"><button class="btn btn-sm btn-primary" onclick="drvAssignInvoices([\''+esc(n)+'\'],null,\'ino\')">Assign</button> <button class="btn btn-sm" onclick="drvIgnoreInvoice(\''+esc(n)+'\')">Not a delivery</button>'+(_findShippedOrderForInvoice(i)?' <button class="btn btn-sm" title="Already shipped on another invoice — hide this duplicate (no inventory change)" onclick="dismissDuplicateInvoice(\''+esc(n)+'\')" style="color:#6b3fa0;border-color:#cdb4e0">⧉ Duplicate</button>':'')+'</td>'
       +'</tr>'; }).join('')
     +'</tbody></table></div></div>';
 }

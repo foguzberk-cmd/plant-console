@@ -4681,6 +4681,16 @@ function renderOrdersPage(){
 // copy — that cache is shared across devices via the same mechanism as the
 // rest of that report's cached data, so this works even if nobody's
 // visited Customer Payments THIS session, as long as someone has recently.
+// Product-key helpers for QB matching. A customer can have several orders that
+// QuickBooks bills on ONE combined invoice, or on separate invoices — matching
+// on customer+date alone can't tell these apart, so we also look at the line
+// items: an invoice may only back a SECOND order of the same customer if that
+// order brings products the invoice covers but an earlier order hasn't claimed.
+function _lotNormProd(s){ s=String(s||'').trim().toUpperCase(); var i=s.lastIndexOf(':'); if(i>=0) s=s.slice(i+1); return s.trim(); }
+function _orderProdKeys(o){ var set={}; _orderLinesOf(o).forEach(function(l){ [l&&l.product, l&&l.description].forEach(function(nm){ var k=_lotNormProd(nm); if(k) set[k]=1; }); }); return set; }
+function _invProdKeys(inv){ var set={}; var lines=(inv&&inv._full&&inv._full.Line)||(inv&&inv.Line)||[]; lines.forEach(function(line){ var d=line&&line.SalesItemLineDetail; var nm=d&&d.ItemRef&&(d.ItemRef.name||''); var k=_lotNormProd(nm); if(k) set[k]=1; }); return set; }
+function _coverageFrac(oKeys,iKeys){ var tot=0,hit=0; Object.keys(oKeys).forEach(function(k){ tot++; if(iKeys[k]) hit++; }); return tot?hit/tot:0; }
+function _newProdCount(oKeys,iKeys,claimed){ var n=0; Object.keys(oKeys).forEach(function(k){ if(iKeys[k] && !(claimed&&claimed[k])) n++; }); return n; }
 async function matchOrdersWithQuickBooks(){
   var toCheck=orders.filter(function(o){ return !o.shipped && o.customer && o.date; });
   if(!toCheck.length){ notify('Nothing to match — every order is already shipped.'); return; }
@@ -4744,8 +4754,10 @@ async function matchOrdersWithQuickBooks(){
   // always grabbed candidates[0] and never marked it taken. Seed it with the
   // invoices already tied to shipped orders so a fresh run won't reuse one of
   // those either, then mark each invoice as it's consumed below.
-  var _usedInv={};
-  orders.forEach(function(o){ if(o && o.shipped && o.invoiceDocNumber) _usedInv[_normInvNum(o.invoiceDocNumber)]=true; });
+  // Track, per invoice, which PRODUCT keys are already claimed by an order (not
+  // just whether the invoice was used at all). Seed from already-shipped orders.
+  var _usedInvProds={};
+  orders.forEach(function(o){ if(o && o.shipped && o.invoiceDocNumber){ var num=_normInvNum(o.invoiceDocNumber); var m=_usedInvProds[num]||(_usedInvProds[num]={}); var ok=_orderProdKeys(o); Object.keys(ok).forEach(function(k){ m[k]=true; }); } });
   for(var i=0;i<toCheck.length;i++){
     var o=toCheck[i];
     var custNameLower=o.customer.trim().toLowerCase();
@@ -4763,12 +4775,26 @@ async function matchOrdersWithQuickBooks(){
       var name=((inv.CustomerRef&&inv.CustomerRef.name)||'').trim().toLowerCase();
       return name && (name.indexOf(custNameLower)>=0 || custNameLower.indexOf(name)>=0) && inv.TxnDate && inv.TxnDate>=o.date;
     });
-    // Drop invoices already claimed by another order (this run or a prior one).
-    candidates=candidates.filter(function(inv){ return !_usedInv[_normInvNum(inv.DocNumber)]; });
-    candidates=candidates.sort(function(a,b){ return a.TxnDate<b.TxnDate?-1:1; });
-    if(candidates.length){
-      var match=candidates[0];
-      _usedInv[_normInvNum(match.DocNumber)]=true; // this invoice is now spoken for
+    // Rank candidates: a FRESH invoice (nothing claimed yet) is preferred, so two
+    // separate shipments each get their own invoice. A used invoice is eligible
+    // only if this order brings NEW products it covers (QuickBooks combined both
+    // orders onto one invoice) — which still blocks the old bug of a duplicate
+    // order grabbing the same invoice when it adds no new products.
+    var _oKeys=_orderProdKeys(o);
+    var picks=candidates.map(function(inv){
+      var num=_normInvNum(inv.DocNumber), iKeys=_invProdKeys(inv), claimed=_usedInvProds[num]||null;
+      return {inv:inv, num:num, iKeys:iKeys, fresh:!claimed, newCount:_newProdCount(_oKeys,iKeys,claimed), cov:_coverageFrac(_oKeys,iKeys), date:inv.TxnDate||''};
+    }).filter(function(p){ return p.fresh || p.newCount>0; });
+    picks.sort(function(a,b){
+      if(a.fresh!==b.fresh) return a.fresh?-1:1;     // fresh invoices first
+      if(b.cov!==a.cov) return b.cov-a.cov;          // then best product coverage
+      if(b.newCount!==a.newCount) return b.newCount-a.newCount;
+      return a.date<b.date?-1:1;                     // then earliest
+    });
+    if(picks.length){
+      var match=picks[0].inv;
+      var _mNum=picks[0].num, _mKeys=picks[0].iKeys, _mClaim=_usedInvProds[_mNum]||(_usedInvProds[_mNum]={});
+      Object.keys(_oKeys).forEach(function(k){ if(_mKeys[k]) _mClaim[k]=true; }); // claim this order's covered products
 
       // Send the FULL existing record, not just the new fields — the
       // save-order endpoint replaces date/customer/driver/lines with
@@ -4797,7 +4823,13 @@ async function matchOrdersWithQuickBooks(){
         var name=((inv.CustomerRef&&inv.CustomerRef.name)||'').trim().toLowerCase();
         return name && (name.indexOf(custNameLower)>=0 || custNameLower.indexOf(name)>=0);
       });
-      if(anyForCustomer.length){
+      // Was there a same-customer, right-date invoice that we skipped only
+      // because every product on it is already claimed by another order?
+      var _datedClaimed=anyForCustomer.filter(function(inv){ return inv.TxnDate && inv.TxnDate>=o.date && _usedInvProds[_normInvNum(inv.DocNumber)]; });
+      if(_datedClaimed.length){
+        var _dc=_datedClaimed.sort(function(a,b){ return (a.TxnDate||'')<(b.TxnDate||'')?-1:1; })[0];
+        diagnostics.push(o.customer+': invoice #'+(_dc.DocNumber||'?')+' is already tied to another order for the same customer and doesn\'t list this order\'s products — looks like a separate shipment that isn\'t invoiced on its own in QuickBooks yet');
+      } else if(anyForCustomer.length){
         var closest=anyForCustomer.sort(function(a,b){ return (b.TxnDate||'')<(a.TxnDate||'')?-1:1; })[0];
         diagnostics.push(o.customer+': found invoice #'+(closest.DocNumber||'?')+' dated '+(closest.TxnDate||'?')+' — but that\'s BEFORE the order date ('+o.date+'), so not counted as fulfilling it');
       } else {

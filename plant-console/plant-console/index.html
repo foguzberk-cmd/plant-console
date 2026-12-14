@@ -22955,25 +22955,31 @@ window.drvIgnoreInvoice=drvIgnoreInvoice;
 // two invoices). Find that shipped order — same customer, mostly the same
 // products — so the duplicate can be cleared without inventing a second delivery.
 function _daysBetween(a,b){ try{ return Math.round((new Date(a+'T00:00:00')-new Date(b+'T00:00:00'))/86400000); }catch(e){ return 999; } }
-function _findShippedOrderForInvoice(inv){
+function _invTotalOf(docNum){ var n=_normInvNum(docNum); if(!n) return 0; var list=(_ino.rows||[]).concat((typeof _drv!=='undefined'&&_drv&&_drv.invRows)||[]); var hit=list.find(function(x){ return _normInvNum(x.DocNumber)===n; }); return hit?Number(hit.TotalAmt||0):0; }
+// Find a shipped order this QB invoice duplicates. Match by customer + close
+// date (NOT exact product names — the invoice uses full QuickBooks item names
+// like "BOXED MEATS:BEEF TENDERLOIN SUKARNE" while the order uses short ones like
+// "TENDERLOIN", so a product-key compare misses real duplicates). A STRONG match
+// also has the same total amount as the shipped order's own invoice — a dead
+// giveaway that QuickBooks billed the one delivery twice. requireStrong=true
+// returns only strong matches (used to auto-hide); false also returns likely
+// ones (used to offer the manual "Duplicate" button).
+function _findShippedOrderForInvoice(inv, requireStrong){
   if(!inv) return null;
   var cust=((inv.CustomerRef&&inv.CustomerRef.name)||'').trim().toLowerCase(); if(!cust) return null;
-  var invDate=String(inv.TxnDate||'').slice(0,10);
-  // Match by customer + close date (not exact product names — the invoice uses
-  // full QuickBooks item names like "BOXED MEATS:BEEF TENDERLOIN SUKARNE" while
-  // the order uses short ones like "TENDERLOIN", so a product-key compare misses
-  // real duplicates). The confirmation names the specific invoice so you decide.
+  var invDate=String(inv.TxnDate||'').slice(0,10), invTotal=Number(inv.TotalAmt||0);
   var best=null;
   orders.forEach(function(s){
     if(!s || !s.shipped || !s.invoiceDocNumber) return;
     var sc=(s.customer||'').trim().toLowerCase();
-    // Match customer by "contains" either way — a PC order often stores a short
-    // name ("Marmara Mediterranean") while the QB invoice has the full one
-    // ("Marmara Mediterranean | Nizriz LLC"); an exact compare would miss it.
     if(!(sc.length>=3 && (sc===cust || sc.indexOf(cust)>=0 || cust.indexOf(sc)>=0))) return;
     if(_normInvNum(s.invoiceDocNumber)===_normInvNum(inv.DocNumber)) return; // that's its own invoice, not a dup
-    var dd=(invDate && s.date)?Math.abs(_daysBetween(invDate,s.date)):999;
-    if(dd<=7){ if(!best || dd<best.dd) best={order:s,dd:dd}; }
+    var dd=(invDate && s.date)?Math.abs(_daysBetween(invDate,s.date)):999; if(dd>7) return;
+    var sTotal=_invTotalOf(s.invoiceDocNumber);
+    var strong=(invTotal>0 && sTotal>0 && Math.abs(invTotal-sTotal)<=Math.max(1,invTotal*0.01)); // same $ total
+    if(requireStrong && !strong) return;
+    var score=(strong?1000:0)-dd;
+    if(!best || score>best.score) best={order:s,score:score,strong:strong};
   });
   return best?best.order:null;
 }
@@ -23009,13 +23015,29 @@ function _inoList(){
   var have={}; (orders||[]).forEach(function(o){ var n=String(o.invoiceDocNumber||'').trim(); if(n) have[n]=1; });
   return _ino.rows.filter(function(i){
     var n=String(i.DocNumber||'').trim(), d=String(i.TxnDate||'').slice(0,10);
-    return n && !have[n] && !ignoredDeliveryInvoices[n] && d>=since && Number(i.TotalAmt||0)>0;
+    // Auto-hide a STRONG duplicate — same customer, same days, same total as an
+    // order already shipped on another invoice. The delivery is already credited
+    // to its driver, so this second QuickBooks invoice needs no action.
+    return n && !have[n] && !ignoredDeliveryInvoices[n] && !_findShippedOrderForInvoice(i,true) && d>=since && Number(i.TotalAmt||0)>0;
   }).sort(function(a,b){ return String(b.TxnDate).localeCompare(String(a.TxnDate)) || String(b.DocNumber).localeCompare(String(a.DocNumber)); });
+}
+// Count of invoices auto-recognized as duplicates of an already-shipped order
+// (hidden from the list above) — shown as a reassurance note, needs no action.
+function _inoAutoDupCount(){
+  if(!_ino.rows) return 0;
+  var since=new Date(); since.setDate(since.getDate()-_ino.days); since=since.toISOString().slice(0,10);
+  var have={}; (orders||[]).forEach(function(o){ var n=String(o.invoiceDocNumber||'').trim(); if(n) have[n]=1; });
+  return _ino.rows.filter(function(i){
+    var n=String(i.DocNumber||'').trim(), d=String(i.TxnDate||'').slice(0,10);
+    return n && !have[n] && !ignoredDeliveryInvoices[n] && d>=since && Number(i.TotalAmt||0)>0 && _findShippedOrderForInvoice(i,true);
+  }).length;
 }
 function renderInoPanel(){
   var el=document.getElementById('inoPanel'); if(!el) return;
   var can=hasPerm('editOrders'); if(!can){ el.innerHTML=''; return; }
   var rows=_inoList();
+  var autoDup=_inoAutoDupCount();
+  var autoDupNote=autoDup?'<div style="font-size:12px;color:#1a7a3c;margin-top:2px">✓ '+autoDup+' duplicate invoice'+(autoDup!==1?'s':'')+' auto-recognized as already delivered (billed twice in QuickBooks) — hidden, no action needed.</div>':'';
   var daysSel='<select id="ino-days" onchange="_ino.days=Number(this.value);renderInoPanel()" style="padding:6px 8px;border:1.5px solid var(--line);border-radius:8px;font-size:12.5px;background:var(--bg)">'
     +[7,14,30].map(function(d){ return '<option value="'+d+'"'+(_ino.days===d?' selected':'')+'>Last '+d+' days</option>'; }).join('')+'</select>';
   var checkBtn='<button class="btn btn-sm" onclick="inoCheckQuickBooks(this)"'+(_ino.busy?' disabled':'')+'>'+(_ino.busy?'Checking…':'Check QuickBooks')+'</button>';
@@ -23027,7 +23049,7 @@ function renderInoPanel(){
   var when=_ino.pulledAt?new Date(_ino.pulledAt).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'}):'';
   if(!rows.length){
     el.innerHTML='<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:12.5px;color:#1a7a3c;padding:8px 12px;border:1px solid #cfe6d6;background:#f1f9f3;border-radius:10px">'
-      +'<span>✓ Every QuickBooks invoice in the '+daysSel.replace('<select','<select style="display:inline-block"')+' has an order'+(when?' (checked '+esc(when)+')':'')+'.</span>'+checkBtn+'</div>';
+      +'<span>✓ Every QuickBooks invoice in the '+daysSel.replace('<select','<select style="display:inline-block"')+' has an order'+(when?' (checked '+esc(when)+')':'')+'.</span>'+checkBtn+'</div>'+autoDupNote;
     return;
   }
   var items3=function(i){ var names=(i.Line||[]).filter(function(l){ return l.DetailType==='SalesItemLineDetail'; }).map(function(l){ return (l.SalesItemLineDetail&&l.SalesItemLineDetail.ItemRef&&l.SalesItemLineDetail.ItemRef.name)||''; }).filter(Boolean); return names.slice(0,3).join(', ')+(names.length>3?' +'+(names.length-3)+' more':''); };
@@ -23035,7 +23057,7 @@ function renderInoPanel(){
   el.innerHTML='<div style="background:var(--panel);border:1px solid #e0c56b;border-left:4px solid #d4a017;border-radius:12px;padding:12px 14px">'
     +'<div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center">'
       +'<div><div style="font-weight:700">⚠ '+rows.length+' QuickBooks invoice'+(rows.length!==1?'s':'')+' without an order</div>'
-      +'<div style="font-size:12.5px;color:var(--muted)">Invoiced in QuickBooks but never entered as an order — assign the driver who delivered, or mark "Not a delivery" (services, fees).'+(when?' Checked '+esc(when)+'.':'')+'</div></div>'
+      +'<div style="font-size:12.5px;color:var(--muted)">Invoiced in QuickBooks but never entered as an order — assign the driver who delivered, or mark "Not a delivery" (services, fees).'+(when?' Checked '+esc(when)+'.':'')+'</div>'+autoDupNote+'</div>'
       +'<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">'+daysSel+checkBtn
         +'<select id="ino-bulk-driver" style="padding:6px 8px;border:1.5px solid var(--line);border-radius:8px;font-size:12.5px;background:var(--bg)">'+_drvDriverOptions()+'</select>'
         +'<button class="btn btn-sm btn-primary" onclick="inoAssignSelected()" '+(nSel?'':'disabled')+'>Assign '+(nSel?nSel+' ':'')+'selected</button></div>'

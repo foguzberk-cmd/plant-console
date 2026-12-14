@@ -22966,7 +22966,11 @@ function _findShippedOrderForInvoice(inv){
   var best=null;
   orders.forEach(function(s){
     if(!s || !s.shipped || !s.invoiceDocNumber) return;
-    if((s.customer||'').trim().toLowerCase()!==cust) return;
+    var sc=(s.customer||'').trim().toLowerCase();
+    // Match customer by "contains" either way — a PC order often stores a short
+    // name ("Marmara Mediterranean") while the QB invoice has the full one
+    // ("Marmara Mediterranean | Nizriz LLC"); an exact compare would miss it.
+    if(!(sc.length>=3 && (sc===cust || sc.indexOf(cust)>=0 || cust.indexOf(sc)>=0))) return;
     if(_normInvNum(s.invoiceDocNumber)===_normInvNum(inv.DocNumber)) return; // that's its own invoice, not a dup
     var dd=(invDate && s.date)?Math.abs(_daysBetween(invDate,s.date)):999;
     if(dd<=7){ if(!best || dd<best.dd) best={order:s,dd:dd}; }

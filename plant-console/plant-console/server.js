@@ -3102,6 +3102,62 @@ self.addEventListener('fetch',e=>{
         res.end(pr.body);
         return;
       }
+      // ---- Place-order feature (Dec 2026) ----
+      // Product catalog this customer can order from: real products only (no
+      // Category/Service), with price. Products this customer has been invoiced
+      // for in the last year are flagged "usual" so the portal can float them to
+      // the top for quick reordering.
+      if (url === '/portal/api/products' && req.method === 'GET') {
+        const itemsTxn = await readItemsTxnData();
+        const prods = (itemsTxn.items || []).filter(it => it && it.name && it.active !== false && it.type !== 'Category' && it.type !== 'Service' && !(typeof it.id === 'string' && it.id.indexOf('__') === 0));
+        const yearAgo = new Date(Date.now() - 365 * 86400000).toISOString().slice(0, 10);
+        const usual = {}; // UPPER product name -> most recent invoiced date
+        try {
+          const invs = await _qbQueryAll(`SELECT * FROM Invoice WHERE CustomerRef = '${qbId}' AND TxnDate >= '${yearAgo}'`);
+          invs.forEach(inv => (inv.Line || []).forEach(l => {
+            const d = l.SalesItemLineDetail; if (!d || !d.ItemRef || !d.ItemRef.name) return;
+            const key = String(d.ItemRef.name).split(':').pop().trim().toUpperCase(); if (!key) return;
+            const dt = (inv.TxnDate || '').slice(0, 10); if (!usual[key] || dt > usual[key]) usual[key] = dt;
+          }));
+        } catch (e) { /* usuals are a nicety; never fail the catalog over it */ }
+        const out = prods.map(it => {
+          const key = String(it.name || '').trim().toUpperCase();
+          return { name: it.name, price: Number(it.price || 0), group: it.groupName || '', desc: (it.description && it.description.trim().toUpperCase() !== key) ? it.description : '', usual: !!usual[key], last: usual[key] || '' };
+        }).sort((a, b) => (b.usual - a.usual) || (b.last.localeCompare(a.last)) || a.name.localeCompare(b.name));
+        return sendJ(200, { products: out });
+      }
+      // Submit an order. Creates an UNSHIPPED order on this customer's account,
+      // flagged fromPortal, so it lands in the office's Received Orders straight
+      // away. Tied to the authenticated customer only (not whatever is posted).
+      if (url === '/portal/api/place-order' && req.method === 'POST') {
+        if (_portalLimited('order:' + sess.phone, 30, 3600000)) return sendJ(429, { error: 'Too many orders submitted — please try again a bit later.' });
+        let body = {}; try { body = JSON.parse((await readRequestBody(req)) || '{}'); } catch (e) { return sendJ(400, { error: 'Bad request.' }); }
+        const lines = (Array.isArray(body.lines) ? body.lines : []).map(l => ({
+          product: String((l && l.product) || '').trim().slice(0, 200),
+          description: String((l && l.description) || '').trim().slice(0, 1000),
+          quantity: String((l && l.quantity != null) ? l.quantity : '').trim().slice(0, 50)
+        })).filter(l => l.product && l.quantity);
+        if (!lines.length) return sendJ(400, { error: 'Add at least one product with a quantity.' });
+        if (lines.length > 60) return sendJ(400, { error: 'That is a lot of lines — please split it into separate orders.' });
+        const note = String(body.note || '').trim().slice(0, 500);
+        const nowIso = new Date().toISOString();
+        let saved = null;
+        await updateSharedData(async (current) => {
+          const orders = Array.isArray(current.orders) ? current.orders.slice() : [];
+          saved = {
+            id: 'order_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8),
+            date: nowIso.slice(0, 10), customer: cust.name, driver: '', lines,
+            shipped: false, fromPortal: true, portalNote: note,
+            createdBy: 'Customer portal', createdAt: nowIso,
+            history: [{ by: cust.name + ' (portal)', at: nowIso, what: ['Order placed by the customer from the portal' + (note ? ' — note: ' + note : '')] }]
+          };
+          orders.push(saved);
+          saved.poNumber = _nextPoNumber(Object.assign({}, current, { orders }));
+          return { data: Object.assign({}, current, { orders }) };
+        });
+        console.log('[portal] order placed by ' + cust.name + ' (' + sess.phone.slice(-4) + ') — ' + lines.length + ' line(s), PO ' + (saved && saved.poNumber));
+        return sendJ(200, { success: true, poNumber: (saved && saved.poNumber) || '', lines: lines.length });
+      }
       return sendJ(404, { error: 'Not found.' });
     } catch (e) {
       console.warn('[portal] error on ' + url + ':', e.message);

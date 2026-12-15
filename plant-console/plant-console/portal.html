@@ -89,6 +89,28 @@ main{max-width:980px;margin:0 auto;padding:18px calc(16px + env(safe-area-inset-
   .row .c-total{display:none}
 }
 /* invoice sheet */
+/* place order */
+#order{min-height:100vh;min-height:100dvh;min-height:-webkit-fill-available}
+.bNewOrder{background:var(--brand);border-color:var(--brand);color:#fff;width:100%;margin-bottom:14px;height:50px;font-size:16px;font-weight:700}
+.prow{display:flex;align-items:center;gap:10px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:8px}
+.prow.inCart{border-color:var(--brand);background:#fcf4f3}
+.prow .pinfo{flex:1;min-width:0}
+.prow .pinfo b{display:block;font-size:14px}
+.prow .pinfo .pmeta{font-size:12px;color:var(--muted)}
+.usualtag{display:inline-block;font-size:10px;font-weight:700;color:#1f5f73;background:#e6f1f6;border-radius:5px;padding:1px 6px;margin-left:6px;vertical-align:middle}
+.pqty{display:flex;align-items:center;gap:6px;flex:none}
+.stepper{width:36px;height:36px;border:1px solid var(--line);border-radius:9px;background:#fff;font-size:20px;font-weight:700;color:var(--brand);line-height:1;display:flex;align-items:center;justify-content:center;flex:none;padding:0}
+.stepper:disabled{opacity:.4}
+.qnum{width:52px;height:36px;text-align:center;border:1px solid var(--line);border-radius:9px;font-size:15px;font-weight:700;padding:0}
+.addbtn{height:36px;padding:0 14px;border:1px solid var(--brand);border-radius:9px;background:#fff;color:var(--brand);font-weight:700}
+#oCartBar{position:fixed;left:0;right:0;bottom:0;z-index:30;background:var(--panel);border-top:1px solid var(--line);box-shadow:0 -4px 14px rgba(0,0,0,.06);display:flex;align-items:center;gap:12px;padding:12px calc(14px + env(safe-area-inset-right)) calc(12px + env(safe-area-inset-bottom)) calc(14px + env(safe-area-inset-left))}
+#oCartBar .csum{flex:1;min-width:0}
+#oCartBar .csum b{display:block;font-size:15px}
+#oCartBar .csum span{font-size:12px;color:var(--muted)}
+#oCartBar .btn{flex:none;width:auto;margin:0}
+.crow{display:flex;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px solid var(--line);font-size:14px}
+.crow .cn{flex:1;min-width:0}
+.crow .cn small{display:block;color:var(--muted);font-size:12px}
 #sheet{position:fixed;inset:0;z-index:50;background:rgba(0,0,0,.4);display:flex;align-items:flex-end;justify-content:center}
 @media (min-width:700px){ #sheet{align-items:center} }
 .sheet{background:var(--panel);width:100%;max-width:680px;max-height:92vh;overflow:auto;border-radius:16px 16px 0 0;padding:18px 18px calc(18px + env(safe-area-inset-bottom,0px))}
@@ -141,6 +163,7 @@ th{font-size:12.5px;color:var(--muted);font-weight:600}
     <div id="installBar" class="hidden" role="region" aria-label="Install the app"></div>
     <div id="loading" class="empty"><span class="spin"></span> Loading your account…</div>
     <div id="content" class="hidden">
+      <button class="btn bNewOrder" id="bNewOrder" type="button">🛒 Place an order</button>
       <div class="stats">
         <div class="stat"><div class="k">Balance due</div><div class="v" id="sBal"></div></div>
         <div class="stat"><div class="k">Past due</div><div class="v" id="sOver"></div></div>
@@ -158,6 +181,23 @@ th{font-size:12.5px;color:var(--muted);font-weight:600}
       <div class="foot" id="asOf"></div>
     </div>
   </main>
+</section>
+
+<section id="order" class="hidden">
+  <header><div class="hwrap">
+    <button class="btn" id="oBack" type="button" style="height:38px">← Back</button>
+    <div class="hname">Place an Order</div>
+  </div></header>
+  <main style="padding-bottom:110px">
+    <div id="oCustLine" style="font-size:13px;color:var(--muted);margin-bottom:10px"></div>
+    <input id="oSearch" class="field" placeholder="Search products…" autocomplete="off" style="margin-bottom:12px">
+    <div id="oLoading" class="empty"><span class="spin"></span> Loading products…</div>
+    <div id="oList"></div>
+  </main>
+  <div id="oCartBar" class="hidden">
+    <div class="csum"><b id="oCartLine">0 items</b><span>Prices are estimates — final may vary by weight</span></div>
+    <button class="btn btn-primary" id="oReview" type="button" disabled>Review</button>
+  </div>
 </section>
 
 <div id="sheet" class="hidden" role="dialog" aria-modal="true" aria-label="Invoice"><div class="sheet" id="sheetBody"></div></div>
@@ -343,8 +383,105 @@ async function openInvoice(id){
   }catch(e){ if(e.message!=='signed-out') body.innerHTML='<div class="empty">'+esc(e.message)+'</div><div class="actions"><button class="btn" id="bClose">Close</button></div>'; var c=$('bClose'); if(c) c.addEventListener('click',closeSheet); }
 }
 function closeSheet(){ $('sheet').classList.add('hidden'); }
+function openSheet(html){ $('sheetBody').innerHTML=html; $('sheet').classList.remove('hidden'); }
 $('sheet').addEventListener('click',function(e){ if(e.target===$('sheet')) closeSheet(); });
 document.addEventListener('keydown',function(e){ if(e.key==='Escape') closeSheet(); });
+
+/* ---------- Place an order ---------- */
+var ordState={ products:[], cart:{}, q:'' };
+$('bNewOrder').addEventListener('click', openOrder);
+$('oBack').addEventListener('click', closeOrder);
+$('oSearch').addEventListener('input', function(){ ordState.q=this.value.trim().toLowerCase(); renderProducts(); });
+$('oReview').addEventListener('click', reviewOrder);
+function closeOrder(){ $('order').classList.add('hidden'); $('app').classList.remove('hidden'); }
+async function openOrder(){
+  $('app').classList.add('hidden'); $('order').classList.remove('hidden');
+  $('oCustLine').textContent='Ordering for '+(state.cust?state.cust.name:'');
+  if(!ordState.products.length){
+    $('oLoading').classList.remove('hidden'); $('oList').innerHTML='';
+    try{ var j=await api('products?c='+encodeURIComponent(state.cust.id)); ordState.products=j.products||[]; }
+    catch(e){ if(e.message!=='signed-out') $('oLoading').innerHTML='Could not load products — '+esc(e.message); return; }
+    $('oLoading').classList.add('hidden');
+  }
+  renderProducts(); updateCartBar();
+}
+function renderProducts(){
+  var q=ordState.q;
+  var list=ordState.products.filter(function(p){ return !q || (p.name+' '+(p.group||'')+' '+(p.desc||'')).toLowerCase().indexOf(q)>=0; });
+  if(!list.length){ $('oList').innerHTML='<div class="empty">No products match “'+esc(ordState.q)+'”.</div>'; return; }
+  var showHdr = !q && list.some(function(p){return p.usual;}) && list.some(function(p){return !p.usual;});
+  var lastSec='';
+  $('oList').innerHTML=list.map(function(p){
+    var hdr='';
+    if(showHdr){ var sec=p.usual?'u':'a'; if(sec!==lastSec){ lastSec=sec; hdr='<div style="font-weight:700;font-size:13px;color:var(--muted);margin:14px 0 6px">'+(sec==='u'?'Your usual items':'All products')+'</div>'; } }
+    var qty=ordState.cart[p.name]?ordState.cart[p.name].qty:0;
+    var priceTxt=p.price>0?money(p.price):'Call for price';
+    return hdr+'<div class="prow'+(qty>0?' inCart':'')+'">'
+      +'<div class="pinfo"><b>'+esc(p.name)+(p.usual?'<span class="usualtag">usual</span>':'')+'</b>'
+        +'<div class="pmeta">'+priceTxt+(p.group?' · '+esc(p.group):'')+'</div></div>'
+      +'<div class="pqty">'+(qty>0
+        ?'<button class="stepper" data-act="dec" data-name="'+esc(p.name)+'">−</button><input class="qnum" type="number" inputmode="numeric" min="0" value="'+qty+'" data-name="'+esc(p.name)+'" aria-label="Quantity"><button class="stepper" data-act="inc" data-name="'+esc(p.name)+'">+</button>'
+        :'<button class="addbtn" data-act="inc" data-name="'+esc(p.name)+'">Add</button>')
+      +'</div></div>';
+  }).join('');
+}
+$('oList').addEventListener('click',function(e){
+  var b=e.target.closest('[data-act]'); if(!b) return;
+  var nm=b.getAttribute('data-name'), act=b.getAttribute('data-act');
+  var cur=ordState.cart[nm]?ordState.cart[nm].qty:0;
+  setQty(nm, act==='inc'?cur+1:cur-1); renderProducts();
+});
+$('oList').addEventListener('input',function(e){
+  var inp=e.target.closest('input.qnum'); if(!inp) return;
+  var q=setQty(inp.getAttribute('data-name'), inp.value);
+  var row=inp.closest('.prow'); if(row) row.classList.toggle('inCart', q>0);
+});
+function setQty(name, qty){
+  qty=Math.max(0, Math.min(99999, parseInt(qty,10)||0));
+  var p=ordState.products.find(function(x){return x.name===name;}); if(!p) return 0;
+  if(qty<=0) delete ordState.cart[name]; else ordState.cart[name]={product:p.name, price:p.price, desc:p.desc||'', qty:qty};
+  updateCartBar(); return qty;
+}
+function cartItems(){ return Object.keys(ordState.cart).map(function(k){return ordState.cart[k];}); }
+function cartTotal(){ return cartItems().reduce(function(t,c){return t+(c.price>0?c.price*c.qty:0);},0); }
+function updateCartBar(){
+  var items=cartItems(); var bar=$('oCartBar');
+  if(!items.length){ bar.classList.add('hidden'); $('oReview').disabled=true; return; }
+  bar.classList.remove('hidden'); $('oReview').disabled=false;
+  var n=items.reduce(function(t,c){return t+c.qty;},0), tot=cartTotal();
+  $('oCartLine').textContent=items.length+' product'+(items.length!==1?'s':'')+' · qty '+n+(tot>0?' · ~'+money(tot):'');
+}
+function reviewOrder(){
+  var items=cartItems(); if(!items.length) return; var tot=cartTotal();
+  var rows=items.map(function(c){ return '<div class="crow"><div class="cn">'+esc(c.product)+'<small>'+c.qty+' × '+(c.price>0?money(c.price):'price TBD')+'</small></div><div style="font-weight:700;white-space:nowrap">'+(c.price>0?money(c.price*c.qty):'—')+'</div></div>'; }).join('');
+  openSheet('<h2 style="font-family:var(--cond);margin:0 0 4px;font-size:21px">Review your order</h2>'
+    +'<p style="color:var(--muted);margin:0 0 12px;font-size:13px">'+esc(state.cust?state.cust.name:'')+' · added to your next delivery</p>'
+    +rows
+    +'<div class="crow" style="border:0;font-weight:800"><div>Estimated total</div><div>'+(tot>0?money(tot):'—')+'</div></div>'
+    +'<p style="color:var(--muted);font-size:12px;margin:6px 0 12px">Final price may change with actual weight. No date needed — we add it to your next run.</p>'
+    +'<label style="font-weight:600;font-size:13px;display:block;margin-bottom:6px">Note (optional)</label>'
+    +'<textarea id="oNote" class="field" rows="2" style="height:auto;padding:10px 12px;resize:vertical" placeholder="Anything we should know?"></textarea>'
+    +'<button class="btn btn-primary" id="oSubmit" type="button" style="width:100%;margin-top:14px">Place order</button>'
+    +'<button class="btn" id="oCancel" type="button" style="width:100%;margin-top:8px">Keep editing</button>');
+  $('oCancel').onclick=closeSheet;
+  $('oSubmit').onclick=submitOrder;
+}
+async function submitOrder(){
+  var items=cartItems(); if(!items.length) return;
+  var btn=$('oSubmit'); btn.disabled=true; btn.textContent='Placing…';
+  var note=($('oNote')&&$('oNote').value||'').trim();
+  try{
+    var j=await post('place-order?c='+encodeURIComponent(state.cust.id), { lines: items.map(function(c){return {product:c.product, description:c.desc, quantity:String(c.qty)};}), note:note });
+    ordState.cart={};
+    openSheet('<div style="text-align:center;padding:10px 0">'
+      +'<div style="font-size:46px;line-height:1">✅</div>'
+      +'<h2 style="font-family:var(--cond);margin:8px 0 4px;font-size:22px">Order placed!</h2>'
+      +'<p style="color:var(--muted);margin:0 0 4px">Thank you — we\'ve received your order.</p>'
+      +(j.poNumber?'<p style="font-weight:700;margin:0 0 16px">Order # '+esc(j.poNumber)+'</p>':'<div style="height:12px"></div>')
+      +'<button class="btn btn-primary" type="button" id="oDone" style="width:100%">Done</button></div>');
+    $('oDone').onclick=function(){ closeSheet(); updateCartBar(); renderProducts(); closeOrder(); if(typeof load==='function') load(); };
+  }catch(e){ btn.disabled=false; btn.textContent='Place order'; if(e.message!=='signed-out') alert(e.message||'Could not place the order — please try again.'); }
+}
 
 // ---- Install as an app (Nov 2026) ----------------------------------------
 if('serviceWorker' in navigator){ navigator.serviceWorker.register('/portal/sw.js',{scope:'/portal/'}).catch(function(){}); }

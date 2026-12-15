@@ -19,12 +19,12 @@
   --sans:"Barlow",-apple-system,"Segoe UI",Roboto,Arial,sans-serif;--cond:"Barlow Semi Condensed","Barlow",Arial,sans-serif}
 *{box-sizing:border-box}
 html,body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 var(--sans);font-variant-numeric:tabular-nums;-webkit-text-size-adjust:100%}
-:root{padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html{height:-webkit-fill-available}
 button{font:inherit;cursor:pointer}
 input{font:inherit;font-size:16px}
 .hidden{display:none!important}
 /* login */
-#login{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px}
+#login{min-height:100vh;min-height:100dvh;min-height:-webkit-fill-available;display:flex;align-items:center;justify-content:center;padding:calc(24px + env(safe-area-inset-top)) calc(24px + env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom)) calc(24px + env(safe-area-inset-left))}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:28px 24px;width:100%;max-width:400px}
 .logo{display:block;max-width:220px;width:70%;margin:0 auto 14px}
 h1{font-family:var(--cond);font-weight:700;font-size:24px;margin:0 0 4px;text-align:center}
@@ -42,12 +42,12 @@ label{display:block;font-weight:600;font-size:13px;margin:0 0 6px}
 .msg.err{color:var(--err)} .msg.ok{color:var(--ok)}
 .fine{color:var(--muted);font-size:12px;text-align:center;margin-top:18px}
 /* app */
-header{position:sticky;top:0;z-index:10;background:var(--panel);border-bottom:1px solid var(--line)}
-.hwrap{max-width:980px;margin:0 auto;display:flex;align-items:center;gap:12px;padding:10px 16px}
+header{position:sticky;top:0;z-index:10;background:var(--panel);border-bottom:1px solid var(--line);padding-top:env(safe-area-inset-top,0px)}
+.hwrap{max-width:980px;margin:0 auto;display:flex;align-items:center;gap:12px;padding:10px calc(16px + env(safe-area-inset-right)) 10px calc(16px + env(safe-area-inset-left))}
 .hlogo{height:30px}
 .hname{flex:1;min-width:0;font-weight:700;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .hname select{font:inherit;font-weight:700;border:1px solid var(--line);border-radius:8px;padding:6px 8px;max-width:100%;background:#fff}
-main{max-width:980px;margin:0 auto;padding:18px 16px 40px}
+main{max-width:980px;margin:0 auto;padding:18px calc(16px + env(safe-area-inset-right)) calc(40px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left))}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
 .stat{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
 .stat .k{color:var(--muted);font-size:13px;font-weight:600}
@@ -126,6 +126,7 @@ th{font-size:12.5px;color:var(--muted);font-weight:600}
       </div>
     </form>
     <div id="lMsg" class="msg" role="status" aria-live="polite"></div>
+    <button class="btn" id="bInstallApp" type="button" onclick="installApp()" style="display:none;width:100%;margin-top:14px;gap:8px">📲 Install this app on your phone</button>
     <p class="fine">Only phone numbers registered with Leader Meat Packing can sign in.<br>Message and data rates may apply.</p>
   </div>
 </section>
@@ -352,7 +353,36 @@ function _isInstalled(){ return window.matchMedia('(display-mode: standalone)').
 function _isIOS(){ return /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform==='MacIntel' && navigator.maxTouchPoints>1); }
 function _dismissed(){ try{ return Number(localStorage.getItem('portal_install_dismissed')||0) > Date.now()-30*86400000; }catch(e){ return false; } }
 window.addEventListener('beforeinstallprompt',function(e){ e.preventDefault(); _installEvt=e; showInstallBar(); });
-window.addEventListener('appinstalled',function(){ var b=document.getElementById('installBar'); if(b) b.classList.add('hidden'); });
+window.addEventListener('appinstalled',function(){ var b=document.getElementById('installBar'); if(b) b.classList.add('hidden'); _syncInstallUI(); });
+// A bottom sheet with step-by-step iPhone install instructions (iOS Safari has
+// no automatic install prompt, so the user adds it via Share → Add to Home Screen).
+function _showIOSInstallHelp(){
+  var ov=document.createElement('div');
+  ov.style.cssText='position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.45);display:flex;align-items:flex-end;justify-content:center';
+  ov.innerHTML='<div class="sheet" style="text-align:center">'
+    +'<img src="/portal/icon-192.png" alt="" style="width:58px;height:58px;border-radius:13px;border:1px solid var(--line);margin:2px auto 10px;display:block">'
+    +'<h2 style="font-family:var(--cond);margin:0 0 4px;font-size:21px">Install on your iPhone</h2>'
+    +'<p style="color:var(--muted);margin:0 0 16px;font-size:14px">Add it to your home screen — no App Store needed.</p>'
+    +'<ol style="text-align:left;max-width:340px;margin:0 auto 18px;padding-left:24px;line-height:1.8;font-size:15px">'
+    +'<li>In <b>Safari</b>, tap the <b>Share</b> button <span aria-hidden="true">⬆️</span> at the bottom.</li>'
+    +'<li>Scroll down and tap <b>Add to Home Screen</b>.</li>'
+    +'<li>Tap <b>Add</b> — the Leader Meat icon lands on your home screen.</li>'
+    +'</ol>'
+    +'<button class="btn btn-primary" style="width:100%;margin-top:0" id="iosHelpClose">Got it</button></div>';
+  ov.onclick=function(e){ if(e.target===ov) ov.remove(); };
+  document.body.appendChild(ov);
+  document.getElementById('iosHelpClose').onclick=function(){ ov.remove(); };
+}
+// One button for both platforms: native prompt on Android/Chrome, instructions on iOS.
+function installApp(){
+  if(_isInstalled()){ _syncInstallUI(); return; }
+  if(_installEvt){ _installEvt.prompt(); try{ _installEvt.userChoice.then(function(){ _installEvt=null; _syncInstallUI(); }); }catch(e){} return; }
+  _showIOSInstallHelp();
+}
+window.installApp=installApp;
+// Show the "Install this app" button on the login screen whenever it isn't
+// already installed (it just opens the native prompt or the iPhone steps).
+function _syncInstallUI(){ var btn=document.getElementById('bInstallApp'); if(btn) btn.style.display=_isInstalled()?'none':''; }
 function showInstallBar(){
   var b=document.getElementById('installBar'); if(!b || _isInstalled() || _dismissed() || document.getElementById('app').classList.contains('hidden')) return;
   var how='';
@@ -367,6 +397,7 @@ function showInstallBar(){
   document.getElementById('bInstallX').onclick=function(){ try{ localStorage.setItem('portal_install_dismissed',String(Date.now())); }catch(e){} b.classList.add('hidden'); };
 }
 start().then(showInstallBar).catch(function(e){ if(e.message!=='signed-out') showLogin(); });
+_syncInstallUI();
 })();
 </script>
 </body>

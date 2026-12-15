@@ -5272,7 +5272,11 @@ function _ordProdInput(inputEl){
   if(!q){ box.style.display='none'; box.innerHTML=''; return; } // don't show anything until they've actually typed something
   var today=new Date().toISOString().slice(0,10);
   var todayMs=new Date(today+'T00:00:00').getTime();
-  var candidates=items.filter(function(it){ return it.name && it.active!==false && _itemMatchesSearch(it,q); });
+  // Only real products — never a CATEGORY/group (e.g. the bare "SUJUK" that
+  // groups the sujuk products) or the synthetic account/discount lines. Picking
+  // a category has no stock or lot history, so it can't be lot-tracked or
+  // counted. Services stay pickable (delivery/fee lines).
+  var candidates=items.filter(function(it){ return it.name && it.active!==false && it.type!=='Category' && !(typeof it.id==='string' && it.id.indexOf('__')===0) && _itemMatchesSearch(it,q); });
   candidates.forEach(function(it){
     var d=_ordItemLastPurchaseMap[it.id];
     it.__lastPurchDate=d||null;

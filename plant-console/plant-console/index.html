@@ -5422,6 +5422,15 @@ function _unitOptionsHtml(sel){
   var extra=(s && ORDER_UNITS.indexOf(s)<0)?'<option value="'+esc(s)+'" selected>'+esc(sel)+'</option>':'';
   return '<option value="">unit</option>'+extra+ORDER_UNITS.map(function(u){ return '<option value="'+u+'"'+(s===u?' selected':'')+'>'+u+'</option>'; }).join('');
 }
+// Qty is numbers only now that the unit is its own field — strip anything a
+// person types that isn't a digit or a single decimal point.
+function _ordNumOnly(el){
+  var v=String(el.value||'').replace(/[^0-9.]/g,'');
+  var i=v.indexOf('.');
+  if(i>=0) v=v.slice(0,i+1)+v.slice(i+1).replace(/\./g,''); // at most one dot
+  if(v!==el.value){ el.value=v; }
+}
+window._ordNumOnly=_ordNumOnly;
 function _orderLineRowHtml(line,isFirst,o){
   line=line||{}; o=o||{};
   var today=new Date().toISOString().slice(0,10);
@@ -5433,7 +5442,7 @@ function _orderLineRowHtml(line,isFirst,o){
         : '<span></span><span></span><span></span>')
     +'<input type="text" class="ord-line-product" autocomplete="off" value="'+esc(line.product||'')+'" placeholder="Product" oninput="_ordProdInput(this)" onfocus="_ordProdInput(this)" onkeydown="_ordProdKeydown(event,this)" onchange="_ordAutofillDescription(this)" style="padding:7px 8px;border:1.5px solid var(--line);border-radius:7px;font-size:12.5px;background:var(--bg);color:var(--ink)"/>'
     +'<input type="text" class="ord-line-description" value="'+esc(line.description||'')+'" placeholder="Description" style="padding:7px 8px;border:1.5px solid var(--line);border-radius:7px;font-size:12.5px;background:var(--bg);color:var(--ink)"/>'
-    +'<input type="text" class="ord-line-quantity" value="'+esc(line.quantity||'')+'" placeholder="Qty" onkeydown="if(event.key===\'Enter\'){event.preventDefault();_orderLineEnterAddsRow(this);}" style="padding:7px 6px;border:1.5px solid var(--line);border-radius:7px;font-size:12.5px;background:var(--bg);color:var(--ink)"/>'
+    +'<input type="text" class="ord-line-quantity" inputmode="decimal" value="'+esc(line.quantity||'')+'" placeholder="Qty" oninput="_ordNumOnly(this)" onkeydown="if(event.key===\'Enter\'){event.preventDefault();_orderLineEnterAddsRow(this);}" style="padding:7px 6px;border:1.5px solid var(--line);border-radius:7px;font-size:12.5px;background:var(--bg);color:var(--ink)"/>'
     +'<select class="ord-line-unit" title="Unit for the quantity" style="padding:7px 4px;border:1.5px solid var(--line);border-radius:7px;font-size:12px;background:var(--bg);color:var(--ink)">'+_unitOptionsHtml(line.unit||'')+'</select>'
     +'<input type="text" class="ord-line-finalcount" value="'+esc(line.finalCount||'')+'" placeholder="Count" title="Final physical count for this product" style="padding:7px 6px;border:1.5px solid var(--line);border-radius:7px;font-size:12px;font-family:var(--mono);background:var(--bg);color:var(--ink)"/>'
     +'<span style="position:relative;display:inline-flex;align-items:center;width:100%">'
@@ -5954,7 +5963,7 @@ function _recurProductDatalist(){ var names=Array.from(new Set((items||[]).filte
 function _recurCustomerDatalist(){ var names=Array.from(new Set((customers||[]).filter(function(c){ return c&&c.name&&c.active!==false; }).map(function(c){ return c.name; }))).sort(); return '<datalist id="recurCustomerList">'+names.map(function(n){ return '<option value="'+esc(n)+'">'; }).join('')+'</datalist>'; }
 function _recurLineRow(l){ l=l||{}; return '<div class="recur-line" style="display:grid;grid-template-columns:1.4fr 70px 1.6fr 24px;gap:6px;margin-bottom:6px">'
     +'<input class="recur-l-product" list="recurProductList" value="'+esc(l.product||'')+'" placeholder="Product" style="padding:6px 8px;border:1.5px solid var(--line);border-radius:7px;font-size:12.5px;background:var(--bg);color:var(--ink)">'
-    +'<input class="recur-l-qty" value="'+esc(l.quantity||'')+'" placeholder="Qty" inputmode="decimal" style="padding:6px 8px;border:1.5px solid var(--line);border-radius:7px;font-size:12.5px;background:var(--bg);color:var(--ink);text-align:right">'
+    +'<input class="recur-l-qty" value="'+esc(l.quantity||'')+'" placeholder="Qty" inputmode="decimal" oninput="_ordNumOnly(this)" style="padding:6px 8px;border:1.5px solid var(--line);border-radius:7px;font-size:12.5px;background:var(--bg);color:var(--ink);text-align:right">'
     +'<input class="recur-l-desc" value="'+esc(l.description||'')+'" placeholder="Description (optional)" style="padding:6px 8px;border:1.5px solid var(--line);border-radius:7px;font-size:12.5px;background:var(--bg);color:var(--ink)">'
     +'<button type="button" class="btn btn-sm" onclick="this.closest(\'.recur-line\').remove()" title="Remove">✕</button>'
   +'</div>'; }

@@ -3203,7 +3203,7 @@ self.addEventListener('notificationclick',function(e){
               placedAt: o.createdAt || '', note: o.portalNote || '',
               shipped: !!o.shipped,
               status: o.shipped ? 'Completed' : 'Received — being prepared',
-              lines: (Array.isArray(o.lines) ? o.lines : []).map(l => ({ product: (l && l.product) || '', quantity: (l && l.quantity != null) ? String(l.quantity) : '' }))
+              lines: (Array.isArray(o.lines) ? o.lines : []).map(l => ({ product: (l && l.product) || '', quantity: (l && l.quantity != null) ? String(l.quantity) : '', finalCount: (l && l.finalCount != null) ? String(l.finalCount).trim() : '' }))
             }))
             .sort((a, b) => (a.shipped - b.shipped) || (b.placedAt || b.date).localeCompare(a.placedAt || a.date));
         } catch (e) { /* orders are a nicety on the summary; never fail it over them */ }

@@ -1263,6 +1263,7 @@ function _orderChangeSummary(prev, next) {
     used.add(mi);
     const p = pl[mi], name = d(n.product) || 'line';
     if (d(p.quantity) !== d(n.quantity)) out.push(name + ' qty ' + (d(p.quantity) || '—') + ' → ' + (d(n.quantity) || '—'));
+    if (d(p.unit) !== d(n.unit)) out.push(name + ' unit ' + (d(p.unit) || '—') + ' → ' + (d(n.unit) || '—'));
     if (d(p.finalCount) !== d(n.finalCount)) out.push(d(n.finalCount) === '' ? (name + ' weight cleared') : ((d(p.finalCount) === '' ? 'Weight entered: ' : 'Weight changed: ') + name + ' ' + (d(p.finalCount) ? d(p.finalCount) + ' → ' : '') + d(n.finalCount)));
     if (!!p.needsProcessing !== !!n.needsProcessing) out.push(name + (n.needsProcessing ? ' marked for processing' : ' unmarked for processing'));
     if (d(p.lot) !== d(n.lot)) out.push(d(n.lot) ? ('Lot ' + (d(p.lot) ? 'changed: ' + name + ' ' + d(p.lot) + ' → ' : 'entered: ' + name + ' ') + d(n.lot)) : (name + ' lot cleared'));
@@ -3203,7 +3204,7 @@ self.addEventListener('notificationclick',function(e){
               placedAt: o.createdAt || '', note: o.portalNote || '',
               shipped: !!o.shipped,
               status: o.shipped ? 'Completed' : 'Received — being prepared',
-              lines: (Array.isArray(o.lines) ? o.lines : []).map(l => ({ product: (l && l.product) || '', quantity: (l && l.quantity != null) ? String(l.quantity) : '', finalCount: (l && l.finalCount != null) ? String(l.finalCount).trim() : '' }))
+              lines: (Array.isArray(o.lines) ? o.lines : []).map(l => ({ product: (l && l.product) || '', quantity: (l && l.quantity != null) ? String(l.quantity) : '', unit: (l && l.unit) ? String(l.unit) : '', finalCount: (l && l.finalCount != null) ? String(l.finalCount).trim() : '' }))
             }))
             .sort((a, b) => (a.shipped - b.shipped) || (b.placedAt || b.date).localeCompare(a.placedAt || a.date));
         } catch (e) { /* orders are a nicety on the summary; never fail it over them */ }
@@ -3286,7 +3287,8 @@ self.addEventListener('notificationclick',function(e){
         const lines = (Array.isArray(body.lines) ? body.lines : []).map(l => ({
           product: String((l && l.product) || '').trim().slice(0, 200),
           description: String((l && l.description) || '').trim().slice(0, 1000),
-          quantity: String((l && l.quantity != null) ? l.quantity : '').trim().slice(0, 50)
+          quantity: String((l && l.quantity != null) ? l.quantity : '').trim().slice(0, 50),
+          unit: String((l && l.unit) || '').trim().slice(0, 20)
         })).filter(l => l.product && l.quantity);
         if (!lines.length) return sendJ(400, { error: 'Add at least one product with a quantity.' });
         if (lines.length > 60) return sendJ(400, { error: 'That is a lot of lines — please split it into separate orders.' });
@@ -5826,6 +5828,9 @@ self.addEventListener('notificationclick',function(e){
             product: String((l && l.product) || '').trim().slice(0, 200),
             description: String((l && l.description) || '').trim().slice(0, 1000),
             quantity: String((l && l.quantity !== undefined && l.quantity !== null) ? l.quantity : '').trim().slice(0, 50),
+            // Unit for the quantity (cases, lbs, pieces…) — shared list with the
+            // customer portal so a unit a customer picks shows the same here.
+            unit: String((l && l.unit) || '').trim().slice(0, 20),
             // Final physical count — entered per-product directly in the
             // Received Orders row while loading, not part of what the
             // customer ordered. Kept alongside product/description/quantity

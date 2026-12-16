@@ -119,6 +119,11 @@ main{max-width:980px;margin:0 auto;padding:18px calc(16px + env(safe-area-inset-
 .ocard .pol{display:flex;justify-content:space-between;gap:10px;padding:3px 0;font-size:14px}
 .ocard .pol span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ocard .onote{margin-top:8px;font-size:12.5px;color:var(--muted);background:var(--bg);border-radius:8px;padding:7px 10px}
+.pushbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:space-between;border:1px solid var(--line);background:var(--panel);border-radius:12px;padding:12px 14px;margin-bottom:14px}
+.pushbar .pbtext{display:flex;align-items:center;gap:9px;font-size:13.5px;flex:1;min-width:180px}
+.pushbar .pbbell{font-size:20px}
+.pushbar .pbactions{display:flex;gap:8px;flex:none}
+.btn-sm{height:38px;padding:0 14px;font-size:14px;width:auto;margin:0}
 #sheet{position:fixed;inset:0;z-index:50;background:rgba(0,0,0,.4);display:flex;align-items:flex-end;justify-content:center}
 @media (min-width:700px){ #sheet{align-items:center} }
 .sheet{background:var(--panel);width:100%;max-width:680px;max-height:92vh;overflow:auto;border-radius:16px 16px 0 0;padding:18px 18px calc(18px + env(safe-area-inset-bottom,0px))}
@@ -172,6 +177,13 @@ th{font-size:12.5px;color:var(--muted);font-weight:600}
     <div id="loading" class="empty"><span class="spin"></span> Loading your account…</div>
     <div id="content" class="hidden">
       <button class="btn bNewOrder" id="bNewOrder" type="button">🛒 Place an order</button>
+      <div id="pushBar" class="pushbar hidden">
+        <div class="pbtext"><span class="pbbell">🔔</span><span id="pbMsg">Get a text-free alert when your order is packed, billed, and shipped.</span></div>
+        <div class="pbactions">
+          <button class="btn btn-sm" id="pbDismiss" type="button">Not now</button>
+          <button class="btn btn-primary btn-sm" id="pbEnable" type="button">Turn on</button>
+        </div>
+      </div>
       <div class="stats">
         <div class="stat"><div class="k">Balance due</div><div class="v" id="sBal"></div></div>
         <div class="stat"><div class="k">Past due</div><div class="v" id="sOver"></div></div>
@@ -259,10 +271,12 @@ $('bOut').addEventListener('click',async function(){ try{ await post('logout'); 
 async function start(){
   var me=await api('me');
   state.customers=me.customers||[];
+  state.vapidKey=me.vapidKey||'';
   $('login').classList.add('hidden'); $('app').classList.remove('hidden');
   var keep=localStorage.getItem('portal_cust');
   state.cust=state.customers.find(function(c){ return c.id===keep; })||state.customers[0];
   renderName(); await load();
+  syncPushUI(); refreshPushSubscription();
 }
 function renderName(){
   var el=$('custName');
@@ -509,12 +523,72 @@ async function submitOrder(){
       +'<p style="color:var(--muted);margin:0 0 4px">Thank you — we\'ve received your order.</p>'
       +(j.poNumber?'<p style="font-weight:700;margin:0 0 16px">Order # '+esc(j.poNumber)+'</p>':'<div style="height:12px"></div>')
       +'<button class="btn btn-primary" type="button" id="oDone" style="width:100%">Done</button></div>');
-    $('oDone').onclick=function(){ closeSheet(); updateCartBar(); renderProducts(); closeOrder(); state.tab='pending'; if(typeof load==='function') load(); };
+    $('oDone').onclick=function(){ closeSheet(); updateCartBar(); renderProducts(); closeOrder(); state.tab='pending'; if(typeof load==='function') load(); if(typeof syncPushUI==='function') syncPushUI(); };
   }catch(e){ btn.disabled=false; btn.textContent='Place order'; if(e.message!=='signed-out') alert(e.message||'Could not place the order — please try again.'); }
 }
 
 // ---- Install as an app (Nov 2026) ----------------------------------------
 if('serviceWorker' in navigator){ navigator.serviceWorker.register('/portal/sw.js',{scope:'/portal/'}).catch(function(){}); }
+
+/* ---- Order update notifications (Dec 2026) ----
+   Web Push via the installed PWA. On iOS this only works once the app is
+   added to the Home Screen (standalone), so there we nudge them to install
+   first instead of showing a prompt that can't succeed. */
+function _pushSupported(){ return ('serviceWorker' in navigator) && ('PushManager' in window) && ('Notification' in window); }
+function _iosNeedsInstall(){ return _isIOS() && !_isInstalled(); }
+function _pushDismissed(){ try{ return Number(localStorage.getItem('portal_push_dismissed')||0) > Date.now()-14*86400000; }catch(e){ return false; } }
+function b64ToU8(base64){
+  var pad='='.repeat((4-base64.length%4)%4), b=(base64+pad).replace(/-/g,'+').replace(/_/g,'/');
+  var raw=atob(b), out=new Uint8Array(raw.length);
+  for(var i=0;i<raw.length;i++) out[i]=raw.charCodeAt(i);
+  return out;
+}
+function syncPushUI(){
+  var bar=$('pushBar'); if(!bar) return;
+  // Already on, or no key from server, or dismissed → hide the prompt.
+  if(!state.vapidKey){ bar.classList.add('hidden'); return; }
+  if(_pushSupported() && Notification.permission==='granted'){ bar.classList.add('hidden'); return; }
+  if(_pushDismissed()){ bar.classList.add('hidden'); return; }
+  if(_iosNeedsInstall()){
+    $('pbMsg').textContent='Install this app (button below) to get order updates on your phone.';
+    $('pbEnable').classList.add('hidden');
+  }else if(_pushSupported() && Notification.permission!=='denied'){
+    $('pbMsg').textContent='Get an alert when your order is packed, billed, and shipped.';
+    $('pbEnable').classList.remove('hidden');
+  }else{
+    bar.classList.add('hidden'); return; // unsupported browser, or blocked
+  }
+  bar.classList.remove('hidden');
+}
+async function refreshPushSubscription(){
+  // If this device already granted permission, make sure the server has its
+  // current subscription (endpoints rotate), so notifications keep arriving.
+  try{
+    if(!_pushSupported() || !state.vapidKey || Notification.permission!=='granted') return;
+    var reg=await navigator.serviceWorker.ready;
+    var sub=await reg.pushManager.getSubscription();
+    if(!sub){ sub=await reg.pushManager.subscribe({ userVisibleOnly:true, applicationServerKey:b64ToU8(state.vapidKey) }); }
+    await post('push/subscribe',{ subscription: sub.toJSON() });
+  }catch(e){ /* best effort */ }
+}
+async function enablePush(){
+  if(_iosNeedsInstall()){ if(typeof _showIOSInstallHelp==='function') _showIOSInstallHelp(); return; }
+  if(!_pushSupported() || !state.vapidKey) return;
+  var btn=$('pbEnable'); btn.disabled=true; var old=btn.textContent; btn.textContent='…';
+  try{
+    var perm=await Notification.requestPermission();
+    if(perm!=='granted'){ btn.disabled=false; btn.textContent=old; syncPushUI(); return; }
+    var reg=await navigator.serviceWorker.ready;
+    var sub=await reg.pushManager.getSubscription();
+    if(!sub){ sub=await reg.pushManager.subscribe({ userVisibleOnly:true, applicationServerKey:b64ToU8(state.vapidKey) }); }
+    await post('push/subscribe',{ subscription: sub.toJSON() });
+    $('pushBar').classList.add('hidden');
+    try{ reg.showNotification('Notifications on 🔔',{ body:"We'll let you know as your orders move along.", icon:'/portal/icon-192.png', tag:'leader-meat' }); }catch(_){}
+  }catch(e){ alert('Could not turn on notifications. Please try again.'); }
+  btn.disabled=false; btn.textContent=old;
+}
+if($('pbEnable')) $('pbEnable').addEventListener('click',enablePush);
+if($('pbDismiss')) $('pbDismiss').addEventListener('click',function(){ try{ localStorage.setItem('portal_push_dismissed',String(Date.now())); }catch(e){} $('pushBar').classList.add('hidden'); });
 var _installEvt=null;
 function _isInstalled(){ return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone===true; }
 function _isIOS(){ return /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform==='MacIntel' && navigator.maxTouchPoints>1); }

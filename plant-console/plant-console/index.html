@@ -5435,21 +5435,21 @@ window._ordNumOnly=_ordNumOnly;
 function _orderLineRowHtml(line,isFirst,o){
   line=line||{}; o=o||{};
   var today=new Date().toISOString().slice(0,10);
-  return '<div class="ord-line" style="display:grid;grid-template-columns:110px 1fr 90px 1fr 1.2fr 62px 74px 78px 90px 24px;gap:6px;margin-bottom:6px;align-items:center">'
+  return '<div class="ord-line" style="display:grid;grid-template-columns:110px 1fr 90px 1fr 90px 1.2fr 62px 74px 78px 24px;gap:6px;margin-bottom:6px;align-items:center">'
     +(isFirst
         ? '<input type="date" class="ord-f-date" value="'+esc(o.date||today)+'" style="padding:7px 6px;border:1.5px solid var(--line);border-radius:7px;font-size:12px;background:var(--bg);color:var(--ink)"/>'
           +'<input type="text" class="ord-f-customer" list="ordersCustomerList" value="'+esc(o.customer||'')+'" placeholder="Customer" style="padding:7px 8px;border:1.5px solid var(--line);border-radius:7px;font-size:12.5px;background:var(--bg);color:var(--ink)"/>'
           +_driverSelectHtml(o.driver||'')
         : '<span></span><span></span><span></span>')
     +'<input type="text" class="ord-line-product" autocomplete="off" value="'+esc(line.product||'')+'" placeholder="Product" oninput="_ordProdInput(this)" onfocus="_ordProdInput(this)" onkeydown="_ordProdKeydown(event,this)" onchange="_ordAutofillDescription(this)" style="padding:7px 8px;border:1.5px solid var(--line);border-radius:7px;font-size:12.5px;background:var(--bg);color:var(--ink)"/>'
-    +'<input type="text" class="ord-line-description" value="'+esc(line.description||'')+'" placeholder="Description" style="padding:7px 8px;border:1.5px solid var(--line);border-radius:7px;font-size:12.5px;background:var(--bg);color:var(--ink)"/>'
-    +'<input type="text" class="ord-line-quantity" inputmode="decimal" value="'+esc(line.quantity||'')+'" placeholder="Qty" oninput="_ordNumOnly(this)" onkeydown="if(event.key===\'Enter\'){event.preventDefault();_orderLineEnterAddsRow(this);}" style="padding:7px 6px;border:1.5px solid var(--line);border-radius:7px;font-size:12.5px;background:var(--bg);color:var(--ink)"/>'
-    +'<select class="ord-line-unit" title="Unit for the quantity — press Enter to add another product" onkeydown="if(event.key===\'Enter\'){event.preventDefault();_orderLineEnterAddsRow(this);}" style="padding:7px 4px;border:1.5px solid var(--line);border-radius:7px;font-size:12px;background:var(--bg);color:var(--ink)">'+_unitOptionsHtml(line.unit||'')+'</select>'
-    +'<input type="text" class="ord-line-finalcount" value="'+esc(line.finalCount||'')+'" placeholder="Count" title="Final physical count for this product" style="padding:7px 6px;border:1.5px solid var(--line);border-radius:7px;font-size:12px;font-family:var(--mono);background:var(--bg);color:var(--ink)"/>'
     +'<span style="position:relative;display:inline-flex;align-items:center;width:100%">'
       +'<input type="text" class="ord-line-lot" value="'+esc(line.lot||'')+'" placeholder="Lot #" readonly title="Tap to pick an in-stock lot or Unknown" onclick="openOrderLotMenu(this)" onchange="_validateOrderLot(this)" style="width:100%;padding:7px 20px 7px 6px;border:1.5px solid var(--line);border-radius:7px;font-size:12px;font-family:var(--mono);background:var(--bg);color:var(--ink);cursor:pointer"/>'
       +'<span onclick="openOrderLotMenu(this.previousElementSibling)" style="position:absolute;right:6px;color:var(--muted);font-size:10px;cursor:pointer">▾</span>'
     +'</span>'
+    +'<input type="text" class="ord-line-description" value="'+esc(line.description||'')+'" placeholder="Description" style="padding:7px 8px;border:1.5px solid var(--line);border-radius:7px;font-size:12.5px;background:var(--bg);color:var(--ink)"/>'
+    +'<input type="text" class="ord-line-quantity" inputmode="decimal" value="'+esc(line.quantity||'')+'" placeholder="Qty" oninput="_ordNumOnly(this)" onkeydown="if(event.key===\'Enter\'){event.preventDefault();_orderLineEnterAddsRow(this);}" style="padding:7px 6px;border:1.5px solid var(--line);border-radius:7px;font-size:12.5px;background:var(--bg);color:var(--ink)"/>'
+    +'<select class="ord-line-unit" title="Unit for the quantity — press Enter to add another product" onkeydown="if(event.key===\'Enter\'){event.preventDefault();_orderLineEnterAddsRow(this);}" style="padding:7px 4px;border:1.5px solid var(--line);border-radius:7px;font-size:12px;background:var(--bg);color:var(--ink)">'+_unitOptionsHtml(line.unit||'')+'</select>'
+    +'<input type="text" class="ord-line-finalcount" value="'+esc(line.finalCount||'')+'" placeholder="Count" title="Final physical count for this product" style="padding:7px 6px;border:1.5px solid var(--line);border-radius:7px;font-size:12px;font-family:var(--mono);background:var(--bg);color:var(--ink)"/>'
     +'<button type="button" title="Remove this product" onclick="_removeOrderLine(this)" style="border:0;background:transparent;cursor:pointer;color:#b8460b;font-size:15px">✕</button>'
   +'</div>';
 }
@@ -5694,16 +5694,16 @@ function _orderFormFields(o){
   var lines=_orderLinesOf(o);
   if(!lines.length) lines=[{}];
   return _orderDatalists()
-    +'<div style="display:grid;grid-template-columns:110px 1fr 90px 1fr 1.2fr 62px 74px 78px 90px 24px;gap:6px;margin-bottom:2px">'
+    +'<div style="display:grid;grid-template-columns:110px 1fr 90px 1fr 90px 1.2fr 62px 74px 78px 24px;gap:6px;margin-bottom:2px">'
       +'<label style="font-size:10px;color:var(--muted)">Date</label>'
       +'<label style="font-size:10px;color:var(--muted)">Customer</label>'
       +'<label style="font-size:10px;color:var(--muted)">Driver</label>'
       +'<label style="font-size:10px;color:var(--muted)">Product</label>'
+      +'<label style="font-size:10px;color:var(--muted)">Lot #</label>'
       +'<label style="font-size:10px;color:var(--muted)">Description</label>'
       +'<label style="font-size:10px;color:var(--muted)">Qty</label>'
       +'<label style="font-size:10px;color:var(--muted)">Unit</label>'
-      +'<label style="font-size:10px;color:var(--muted)">Count</label>'
-      +'<label style="font-size:10px;color:var(--muted)">Lot #</label><span></span>'
+      +'<label style="font-size:10px;color:var(--muted)">Count</label><span></span>'
     +'</div>'
     +'<div class="ord-lines-container">'+lines.map(function(l,li){ return _orderLineRowHtml(l,li===0,o); }).join('')+'</div>'
     +'<button type="button" class="btn btn-sm" onclick="addOrderLineRow(this)" style="margin-top:2px">+ Add product</button>';

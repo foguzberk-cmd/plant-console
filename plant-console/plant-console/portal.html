@@ -355,7 +355,7 @@ function renderPending(){
       var fc=l.finalCount && String(l.finalCount).trim();
       var u=l.unit?(' '+esc(l.unit)):'';
       var amt=fc
-        ? '<b>'+esc(fc)+'</b><small>ordered '+esc(l.quantity||'—')+u+'</small>'
+        ? '<b>'+esc(fc)+u+'</b><small>ordered '+esc(l.quantity||'—')+u+'</small>'
         : '<b>'+esc(l.quantity)+u+'</b>';
       return '<div class="pol"><span class="pnm">'+esc(l.product)+'</span><span class="polamt">'+amt+'</span></div>';
     }).join('');

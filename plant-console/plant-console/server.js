@@ -1397,6 +1397,110 @@ function _portalLimited(key, max, windowMs) {
   arr.push(now); _portalHits.set(key, arr); return false;
 }
 function _clientIp(req) { return String((req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || ''); }
+
+// ===== Web Push notifications for the customer portal (Dec 2026) =============
+// Customers who turn on notifications in the portal get a push when the office
+// moves their order along: a driver is assigned, it's weighed/packed, the order
+// is edited, it's billed (invoice created), or it ships. Standard Web Push via
+// the 'web-push' library; VAPID keys are generated once and persisted with the
+// shared data so they stay stable across restarts. Everything degrades quietly
+// if 'web-push' isn't installed yet (e.g. before 'npm install' runs on deploy).
+let _webpush = null, _webpushTried = false;
+function _wp() {
+  if (!_webpushTried) {
+    _webpushTried = true;
+    try { _webpush = require('web-push'); }
+    catch (e) { _webpush = null; console.log('[push] web-push not installed — portal notifications are off until the next deploy runs "npm install"'); }
+  }
+  return _webpush;
+}
+// VAPID "subject": a contact URL for the push service. Deliberately a URL, not
+// an email — the business email stays private and off third-party requests.
+const PUSH_SUBJECT = 'https://plant-console-app-cu5c.onrender.com';
+let _vapidCache = null;
+async function _ensureVapid() {
+  const wp = _wp(); if (!wp) return null;
+  if (_vapidCache) return _vapidCache;
+  const data = await readSharedData();
+  if (data.pushVapid && data.pushVapid.publicKey && data.pushVapid.privateKey) { _vapidCache = data.pushVapid; return _vapidCache; }
+  const keys = wp.generateVAPIDKeys();
+  await updateSharedData(async (current) => {
+    if (current.pushVapid && current.pushVapid.publicKey) { _vapidCache = current.pushVapid; return { skipWrite: true }; }
+    _vapidCache = { publicKey: keys.publicKey, privateKey: keys.privateKey };
+    return { data: Object.assign({}, current, { pushVapid: _vapidCache }) };
+  });
+  return _vapidCache;
+}
+async function _pushSubscribe(phone, sub) {
+  if (!sub || !sub.endpoint) return false;
+  await updateSharedData(async (current) => {
+    const subs = Object.assign({}, current.pushSubs || {});
+    const list = (subs[phone] || []).filter(s => s && s.endpoint !== sub.endpoint);
+    list.push({ endpoint: sub.endpoint, keys: sub.keys || {}, at: new Date().toISOString() });
+    subs[phone] = list.slice(-10); // one person may use several devices; cap it
+    return { data: Object.assign({}, current, { pushSubs: subs }) };
+  });
+  return true;
+}
+async function _pushUnsubscribe(phone, endpoint) {
+  await updateSharedData(async (current) => {
+    const subs = Object.assign({}, current.pushSubs || {});
+    if (subs[phone]) subs[phone] = subs[phone].filter(s => s && s.endpoint !== endpoint);
+    return { data: Object.assign({}, current, { pushSubs: subs }) };
+  });
+}
+// Send one notification to every device signed in under a phone that is
+// authorized for this customer. Dead subscriptions (410/404) are pruned.
+async function _pushToCustomer(customerName, payload) {
+  try {
+    const wp = _wp(); if (!wp) return;
+    const vapid = await _ensureVapid(); if (!vapid) return;
+    const nameU = String(customerName || '').trim().toUpperCase(); if (!nameU) return;
+    const data = await readSharedData();
+    const phones = new Set();
+    (data.customers || []).forEach(c => {
+      if (c && c.active !== false && !c.portalOff && String(c.name || '').trim().toUpperCase() === nameU && Array.isArray(c.portalPhones)) c.portalPhones.forEach(p => phones.add(p));
+    });
+    if (!phones.size) return;
+    const subs = data.pushSubs || {};
+    const targets = [];
+    phones.forEach(p => (subs[p] || []).forEach(s => targets.push({ phone: p, sub: s })));
+    if (!targets.length) return;
+    wp.setVapidDetails(PUSH_SUBJECT, vapid.publicKey, vapid.privateKey);
+    const body = JSON.stringify(payload);
+    const dead = [];
+    await Promise.all(targets.map(async t => {
+      try { await wp.sendNotification({ endpoint: t.sub.endpoint, keys: t.sub.keys }, body, { TTL: 86400 }); }
+      catch (e) { if (e && (e.statusCode === 404 || e.statusCode === 410)) dead.push({ phone: t.phone, endpoint: t.sub.endpoint }); }
+    }));
+    if (dead.length) {
+      await updateSharedData(async (current) => {
+        const ss = Object.assign({}, current.pushSubs || {});
+        dead.forEach(d => { if (ss[d.phone]) ss[d.phone] = ss[d.phone].filter(s => s && s.endpoint !== d.endpoint); });
+        return { data: Object.assign({}, current, { pushSubs: ss }) };
+      });
+    }
+  } catch (e) { console.log('[push] send failed:', e && e.message); }
+}
+// One order save = at most one notification: the most significant change wins,
+// in the order a customer cares about (shipped > billed > driver > weighed >
+// any other edit). whatList is the human change summary from
+// _orderChangeSummary; returns a {title, body, tag, url} payload or null.
+function _orderPushFor(prev, saved, whatList) {
+  const po = saved.poNumber ? ('#' + saved.poNumber) : 'your order';
+  const wasShipped = !!(prev && prev.shipped), nowShipped = !!saved.shipped;
+  const prevInv = prev && String(prev.invoiceDocNumber || '').trim(), nowInv = String(saved.invoiceDocNumber || '').trim();
+  const prevDriver = prev && String(prev.driver || '').trim(), nowDriver = String(saved.driver || '').trim();
+  const countEntered = (whatList || []).some(w => /^Weight entered:/.test(w));
+  const tag = 'ord-' + saved.id, url = '/portal/';
+  if (!wasShipped && nowShipped) return { title: 'Your order is on its way 🚚', body: 'Order ' + po + ' has shipped.', tag, url };
+  if (!prevInv && nowInv) return { title: 'Invoice ready', body: 'Your invoice for order ' + po + ' is ready (#' + nowInv + ').', tag, url };
+  if (!prevDriver && nowDriver) return { title: 'Scheduled for delivery', body: 'Order ' + po + ' has been assigned to a driver.', tag, url };
+  if (countEntered) return { title: 'Weighed & packed', body: 'Order ' + po + ' has been weighed and is being prepared.', tag, url };
+  if ((whatList || []).length) return { title: 'Order updated', body: 'Your order ' + po + ' was updated.', tag, url };
+  return null;
+}
+
 // Twilio settings, trimmed: a stray space or line break pasted into Render
 // along with a value is the most common reason Twilio rejects every request.
 function _tw(k) { return String(process.env[k] || '').trim(); }
@@ -2922,6 +3026,19 @@ self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));
 self.addEventListener('fetch',e=>{
   if(e.request.mode!=='navigate') return;
   e.respondWith(fetch(e.request).catch(()=>new Response('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><body style="font-family:-apple-system,Segoe UI,Arial,sans-serif;text-align:center;padding:60px 24px;color:#1a1e23"><h2>No connection</h2><p style="color:#5e6772">Connect to the internet to see your Leader Meat account.</p><button onclick="location.reload()" style="padding:12px 20px;border-radius:9px;border:0;background:#9E2B25;color:#fff;font-size:16px">Try again</button></body>',{headers:{'Content-Type':'text/html'}})));
+});
+self.addEventListener('push',function(e){
+  var d={}; try{ d=e.data?e.data.json():{}; }catch(_){ d={ body: e.data&&e.data.text&&e.data.text() }; }
+  var title=d.title||'Leader Meat';
+  e.waitUntil(self.registration.showNotification(title,{ body:d.body||'', tag:d.tag||'leader-meat', renotify:true, icon:'/portal/icon-192.png', badge:'/portal/icon-192.png', data:{ url:(d&&d.url)||'/portal/' } }));
+});
+self.addEventListener('notificationclick',function(e){
+  e.notification.close();
+  var url=(e.notification.data&&e.notification.data.url)||'/portal/';
+  e.waitUntil(self.clients.matchAll({ type:'window', includeUncontrolled:true }).then(function(cs){
+    for(var i=0;i<cs.length;i++){ if(cs[i].url.indexOf('/portal/')>=0 && 'focus' in cs[i]) return cs[i].focus(); }
+    if(self.clients.openWindow) return self.clients.openWindow(url);
+  }));
 });`);
     return;
   }
@@ -2989,7 +3106,22 @@ self.addEventListener('fetch',e=>{
       const mine = await _portalCustomersFor(sess.phone);
       if (!mine.length) return sendJ(401, { error: 'signed-out' });
       if (url === '/portal/api/me' && req.method === 'GET') {
-        return sendJ(200, { phone: sess.phone.slice(0, -4).replace(/\d/g, '•') + sess.phone.slice(-4), customers: mine.map(c => ({ id: c.id, name: c.name })).sort((a, b) => a.name.localeCompare(b.name)) });
+        const vapid = await _ensureVapid();
+        return sendJ(200, { phone: sess.phone.slice(0, -4).replace(/\d/g, '•') + sess.phone.slice(-4), customers: mine.map(c => ({ id: c.id, name: c.name })).sort((a, b) => a.name.localeCompare(b.name)), vapidKey: (vapid && vapid.publicKey) || '' });
+      }
+      // Push notifications: subscribe/unsubscribe this device. Tied to the
+      // signed-in phone (not a specific customer) — one phone may cover several.
+      if (url === '/portal/api/push/subscribe' && req.method === 'POST') {
+        let pb = {}; try { pb = JSON.parse((await readRequestBody(req)) || '{}'); } catch (e) { return sendJ(400, { error: 'Bad request.' }); }
+        const sub = pb && pb.subscription;
+        if (!sub || !sub.endpoint) return sendJ(400, { error: 'Missing subscription.' });
+        await _pushSubscribe(sess.phone, sub);
+        return sendJ(200, { ok: true });
+      }
+      if (url === '/portal/api/push/unsubscribe' && req.method === 'POST') {
+        let pb = {}; try { pb = JSON.parse((await readRequestBody(req)) || '{}'); } catch (e) { pb = {}; }
+        await _pushUnsubscribe(sess.phone, pb && pb.endpoint);
+        return sendJ(200, { ok: true });
       }
       const cust = mine.find(c => c.id === String(queryParams.c || ''));
       if (!cust) return sendJ(403, { error: 'Not available.' });
@@ -5665,6 +5797,7 @@ self.addEventListener('fetch',e=>{
     if (!_orderSession) return;
     const _who = String(_orderSession.name || _orderSession.email || 'Unknown user').slice(0, 80);
     let _dupInvoice = false;
+    let _pushPrev = null, _pushWhat = null; // for portal notifications on existing-order edits
     try {
       const bodyStr = await readRequestBody(req);
       const body = JSON.parse(bodyStr || '{}');
@@ -5807,6 +5940,9 @@ self.addEventListener('fetch',e=>{
             saved.editedBy = _who;
             saved.editedAt = new Date().toISOString();
             saved.history.push({ by: _who, at: saved.editedAt, what: what });
+            // Snapshot for a possible customer push (sent after the save
+            // commits, so a notify failure can never block the order save).
+            _pushPrev = orders[idx]; _pushWhat = what;
           }
           orders[idx] = saved;
         } else {
@@ -5840,6 +5976,12 @@ self.addEventListener('fetch',e=>{
       }
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache, no-store, must-revalidate', 'Pragma': 'no-cache' });
       res.end(JSON.stringify({ success: true, order: saved }));
+      // Fire-and-forget customer notification for a meaningful order change.
+      // Response is already sent, so this never affects the save path.
+      if (_pushPrev && saved && saved.customer) {
+        const payload = _orderPushFor(_pushPrev, saved, _pushWhat);
+        if (payload) _pushToCustomer(saved.customer, payload).catch(() => {});
+      }
     } catch (e) {
       res.writeHead(500, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache, no-store, must-revalidate', 'Pragma': 'no-cache' });
       res.end(JSON.stringify({ error: e.message }));

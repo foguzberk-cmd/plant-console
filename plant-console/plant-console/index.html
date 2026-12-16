@@ -4338,7 +4338,7 @@ function _ordersProductTablesHtml(toPrint){
           return '<tr>'
             +'<td class="prod">'+esc(l.product||'(no product)')+shortageNote+'</td>'
             +'<td class="desc">'+esc(l.description||'')+'</td>'
-            +'<td class="qty">'+esc(l.quantity||'')+'</td>'
+            +'<td class="qty">'+esc(l.quantity||'')+(l.unit?' '+esc(l.unit):'')+'</td>'
             // Weight already entered in the app is printed (Nov 2026); lines
             // not counted yet stay blank to fill in by hand. A 0 count says
             // "out of stock" so it can't be mistaken for a missing count.
@@ -4408,7 +4408,7 @@ function printShippedOrders(orderIds,title){
       return '<tr'+(out?' style="background:#fdeceb"':'')+'>'
         +'<td class="prod">'+esc(l.product||'(no product)')+'</td>'
         +'<td class="desc">'+esc(l.description||'')+(note?'<div>'+note+'</div>':'')+'</td>'
-        +'<td class="qty">'+esc(l.quantity||'')+'</td>'
+        +'<td class="qty">'+esc(l.quantity||'')+(l.unit?' '+esc(l.unit):'')+'</td>'
         +'<td class="qty">'+esc(shipped)+'</td>'
       +'</tr>';
     }).join('') : '<tr><td colspan="4" style="color:#888;font-style:italic">No products listed</td></tr>';
@@ -5062,7 +5062,7 @@ function _shippedWeekBodyHtml(weekOrders,wi,q,fmtDayOrd){
                 +'<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>'+esc(l.product||'(no product)')+'</b>'+_qbDescSpan(l.product,l.description)+(l.description?' — '+esc(l.description):'')+'</span>'
                 +_orderLotInputHtml(o,l,li) // Lot # can be entered or corrected after shipping (Nov 2026)
                 +'<span style="flex-shrink:0;text-align:right;min-width:60px">'
-                  +(l.quantity?'<b style="white-space:nowrap">'+esc(l.quantity)+'</b>':'')
+                  +(l.quantity?'<b style="white-space:nowrap">'+esc(l.quantity)+(l.unit?' '+esc(l.unit):'')+'</b>':'')
                   +(String(l.finalCount||'').trim()!==''?'<div style="font-size:12px;font-weight:700;color:var(--ink);white-space:nowrap">Weighed: '+esc(l.finalCount)+(l.lot?' · Lot '+esc(l.lot):'')+'</div>':'')
                 +'</span>'
               +'</div>';
@@ -5412,10 +5412,20 @@ function _driverSelectHtml(selected){
 // Any additional product lines (added via "+ Add product") only show
 // Product/Description/Qty, but keep the same column widths so everything
 // still lines up underneath.
+// Shared order-line unit list — KEEP IN SYNC with the customer portal
+// (portal.html ORDER_UNITS) so a unit a customer picks shows the same here.
+var ORDER_UNITS=['cases','boxes','lbs','kg','pieces','bags','each'];
+function _unitOptionsHtml(sel){
+  var s=String(sel||'').toLowerCase();
+  // If a saved order carries a unit not in the standard list, keep it as an
+  // extra option so it isn't silently dropped on the next edit.
+  var extra=(s && ORDER_UNITS.indexOf(s)<0)?'<option value="'+esc(s)+'" selected>'+esc(sel)+'</option>':'';
+  return '<option value="">unit</option>'+extra+ORDER_UNITS.map(function(u){ return '<option value="'+u+'"'+(s===u?' selected':'')+'>'+u+'</option>'; }).join('');
+}
 function _orderLineRowHtml(line,isFirst,o){
   line=line||{}; o=o||{};
   var today=new Date().toISOString().slice(0,10);
-  return '<div class="ord-line" style="display:grid;grid-template-columns:110px 1fr 90px 1fr 1.2fr 70px 78px 90px 24px;gap:6px;margin-bottom:6px;align-items:center">'
+  return '<div class="ord-line" style="display:grid;grid-template-columns:110px 1fr 90px 1fr 1.2fr 62px 74px 78px 90px 24px;gap:6px;margin-bottom:6px;align-items:center">'
     +(isFirst
         ? '<input type="date" class="ord-f-date" value="'+esc(o.date||today)+'" style="padding:7px 6px;border:1.5px solid var(--line);border-radius:7px;font-size:12px;background:var(--bg);color:var(--ink)"/>'
           +'<input type="text" class="ord-f-customer" list="ordersCustomerList" value="'+esc(o.customer||'')+'" placeholder="Customer" style="padding:7px 8px;border:1.5px solid var(--line);border-radius:7px;font-size:12.5px;background:var(--bg);color:var(--ink)"/>'
@@ -5424,6 +5434,7 @@ function _orderLineRowHtml(line,isFirst,o){
     +'<input type="text" class="ord-line-product" autocomplete="off" value="'+esc(line.product||'')+'" placeholder="Product" oninput="_ordProdInput(this)" onfocus="_ordProdInput(this)" onkeydown="_ordProdKeydown(event,this)" onchange="_ordAutofillDescription(this)" style="padding:7px 8px;border:1.5px solid var(--line);border-radius:7px;font-size:12.5px;background:var(--bg);color:var(--ink)"/>'
     +'<input type="text" class="ord-line-description" value="'+esc(line.description||'')+'" placeholder="Description" style="padding:7px 8px;border:1.5px solid var(--line);border-radius:7px;font-size:12.5px;background:var(--bg);color:var(--ink)"/>'
     +'<input type="text" class="ord-line-quantity" value="'+esc(line.quantity||'')+'" placeholder="Qty" onkeydown="if(event.key===\'Enter\'){event.preventDefault();_orderLineEnterAddsRow(this);}" style="padding:7px 6px;border:1.5px solid var(--line);border-radius:7px;font-size:12.5px;background:var(--bg);color:var(--ink)"/>'
+    +'<select class="ord-line-unit" title="Unit for the quantity" style="padding:7px 4px;border:1.5px solid var(--line);border-radius:7px;font-size:12px;background:var(--bg);color:var(--ink)">'+_unitOptionsHtml(line.unit||'')+'</select>'
     +'<input type="text" class="ord-line-finalcount" value="'+esc(line.finalCount||'')+'" placeholder="Count" title="Final physical count for this product" style="padding:7px 6px;border:1.5px solid var(--line);border-radius:7px;font-size:12px;font-family:var(--mono);background:var(--bg);color:var(--ink)"/>'
     +'<span style="position:relative;display:inline-flex;align-items:center;width:100%">'
       +'<input type="text" class="ord-line-lot" value="'+esc(line.lot||'')+'" placeholder="Lot #" readonly title="Tap to pick an in-stock lot or Unknown" onclick="openOrderLotMenu(this)" onchange="_validateOrderLot(this)" style="width:100%;padding:7px 20px 7px 6px;border:1.5px solid var(--line);border-radius:7px;font-size:12px;font-family:var(--mono);background:var(--bg);color:var(--ink);cursor:pointer"/>'
@@ -5673,13 +5684,14 @@ function _orderFormFields(o){
   var lines=_orderLinesOf(o);
   if(!lines.length) lines=[{}];
   return _orderDatalists()
-    +'<div style="display:grid;grid-template-columns:110px 1fr 90px 1fr 1.2fr 70px 78px 90px 24px;gap:6px;margin-bottom:2px">'
+    +'<div style="display:grid;grid-template-columns:110px 1fr 90px 1fr 1.2fr 62px 74px 78px 90px 24px;gap:6px;margin-bottom:2px">'
       +'<label style="font-size:10px;color:var(--muted)">Date</label>'
       +'<label style="font-size:10px;color:var(--muted)">Customer</label>'
       +'<label style="font-size:10px;color:var(--muted)">Driver</label>'
       +'<label style="font-size:10px;color:var(--muted)">Product</label>'
       +'<label style="font-size:10px;color:var(--muted)">Description</label>'
       +'<label style="font-size:10px;color:var(--muted)">Qty</label>'
+      +'<label style="font-size:10px;color:var(--muted)">Unit</label>'
       +'<label style="font-size:10px;color:var(--muted)">Count</label>'
       +'<label style="font-size:10px;color:var(--muted)">Lot #</label><span></span>'
     +'</div>'
@@ -5724,6 +5736,7 @@ function _readOrderFormFields(container){
       product:(row.querySelector('.ord-line-product')||{}).value||'',
       description:(row.querySelector('.ord-line-description')||{}).value||'',
       quantity:(row.querySelector('.ord-line-quantity')||{}).value||'',
+      unit:((row.querySelector('.ord-line-unit')||{}).value||'').trim(),
       finalCount:(row.querySelector('.ord-line-finalcount')||{}).value||'',
       lot:((row.querySelector('.ord-line-lot')||{}).value||'').trim()
     };
@@ -6090,7 +6103,7 @@ function _ordersDataSig(){
     mix(o.id); mix(o.shipped?'1':'0'); mix(o.date); mix(o.customer); mix(o.driver);
     mix(o.editedAt||o.createdAt||''); mix(o.invoiceDocNumber||''); mix(o.poNumber||'');
     var ls=_orderLinesOf(o);
-    for(var j=0;j<ls.length;j++){ var l=ls[j]; mix(l.product); mix(l.quantity); mix(l.finalCount); mix(l.lot); mix(l.needsProcessing?'1':'0'); }
+    for(var j=0;j<ls.length;j++){ var l=ls[j]; mix(l.product); mix(l.quantity); mix(l.unit); mix(l.finalCount); mix(l.lot); mix(l.needsProcessing?'1':'0'); }
   }
   return h;
 }
@@ -6310,7 +6323,7 @@ function _renderOrderRow(o){
             return '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:5px 8px;margin:0 -8px;border-radius:5px;'+procBg+'">'
               +'<span onclick="showOrderDetailModal(\''+esc(o.id)+'\')" style="cursor:pointer;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>'+esc(l.product||'(no product)')+'</b>'+_qbDescSpan(l.product,l.description)+(l.description?' — '+esc(l.description):'')+'</span>'
               +shortageBadge
-              +(l.quantity?'<b style="flex-shrink:0;white-space:nowrap">'+esc(l.quantity)+'</b>':'')
+              +(l.quantity?'<b style="flex-shrink:0;white-space:nowrap">'+esc(l.quantity)+(l.unit?' '+esc(l.unit):'')+'</b>':'')
               +'<label title="Needs processing" style="flex-shrink:0;display:flex;align-items:center;gap:4px;cursor:pointer;font-size:10.5px;color:#8a6d1a">'
                 +'<input type="checkbox" '+(l.needsProcessing?'checked':'')+' onchange="updateOrderLineNeedsProcessing(\''+esc(o.id)+'\','+li+',this)" style="width:14px;height:14px;cursor:pointer"/>Process'
               +'</label>'
@@ -6369,7 +6382,7 @@ function showOrderDetailModal(id){
               +(l.shortage?'<div style="font-size:11px;font-weight:700;color:#8a4a12;margin-top:3px">⚠ Out of stock — rescheduled to '+esc(l.rescheduledToDate||'next day')+'</div>':'')
               +'</div>'
               +'<div style="flex-shrink:0;text-align:right">'
-                +(l.quantity?'<b style="white-space:nowrap">'+esc(l.quantity)+'</b>':'')
+                +(l.quantity?'<b style="white-space:nowrap">'+esc(l.quantity)+(l.unit?' '+esc(l.unit):'')+'</b>':'')
                 +(l.finalCount?'<div style="font-size:11px;color:var(--muted);white-space:nowrap">count: '+esc(l.finalCount)+'</div>':'')
               +'</div>'
             +'</div>';

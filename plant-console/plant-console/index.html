@@ -5053,6 +5053,7 @@ function _shippedWeekBodyHtml(weekOrders,wi,q,fmtDayOrd){
             +(o.poNumber?'<span title="P.O. number — right-click to copy" oncontextmenu="copyPoNumber(event,\''+esc(o.poNumber)+'\')" style="flex-shrink:0;font-family:var(--mono);font-size:10.5px;font-weight:700;color:var(--cold);background:var(--cold-soft);border:1px solid rgba(46,124,139,.25);padding:2px 7px;border-radius:9px;white-space:nowrap;cursor:copy;-webkit-touch-callout:none">'+esc(o.poNumber)+'</span>':'')
             +'<button title="Print this shipped order" onclick="event.stopPropagation();printShippedOrders([\''+esc(o.id)+'\'],\''+esc(_jsStrEsc((o.customer||'Order')+' — Inv #'+(o.invoiceDocNumber||'?')))+'\')" style="flex-shrink:0;border:1px solid #b9dfc0;background:#fff;border-radius:6px;cursor:pointer;padding:2px 7px;font-size:14px;line-height:1.3">🖨</button>'
             +'<button title="Move the WHOLE order back to Received Orders" onclick="event.stopPropagation();toggleOrderShippedManually(\''+esc(o.id)+'\',false)" style="flex-shrink:0;border:1px solid #b9dfc0;background:#fff;border-radius:6px;cursor:pointer;padding:3px 8px;font-size:11px;color:#1b5e2f">↩ Undo</button>'
+            +'<button title="Delete this order from Plant Console — use when the QuickBooks invoice was deleted. Does NOT touch QuickBooks." onclick="event.stopPropagation();deleteShippedOrder(\''+esc(o.id)+'\')" style="flex-shrink:0;border:1px solid #e3b4b4;background:#fff;border-radius:6px;cursor:pointer;padding:3px 8px;font-size:11px;color:#b8460b">🗑 Delete</button>'
           +'</div>'
           +'<div id="'+orderRowId+'" style="display:'+(_ordersRowOpen[orderOpenKey]?'block':'none')+'">'
             +'<div style="padding:2px 16px 4px 54px;font-size:10.5px;color:var(--muted)">Uncheck anything that didn\'t actually ship, then Save — those go back to Received Orders as their own order; everything still checked stays here.</div>'
@@ -6438,6 +6439,19 @@ async function toggleOrderShippedManually(id,shipped){
   _renderShippedOrdersSummary();
 }
 window.toggleOrderShippedManually=toggleOrderShippedManually;
+// Delete a SHIPPED order outright — for when its QuickBooks invoice was
+// deleted (or was never real), so "Undo → Received Orders → delete" is just
+// extra steps. Removes it from Plant Console only; QuickBooks is never
+// touched from here. Strong, explicit confirm since shipped orders are
+// normally protected behind Undo.
+async function deleteShippedOrder(id){
+  var o=orders.find(function(x){return x.id===id;});
+  if(!o) return;
+  var inv=o.invoiceDocNumber?(' (Invoice #'+o.invoiceDocNumber+')'):'';
+  if(!confirm('Delete this shipped order'+inv+' from Plant Console?\n\nThis removes it HERE ONLY — it does not change anything in QuickBooks. Use this when the QuickBooks invoice was deleted or was never real.\n\nThis cannot be undone.')) return;
+  return _doDeleteOrder(id);
+}
+window.deleteShippedOrder=deleteShippedOrder;
 /* ===== Push an order to QuickBooks as a real Invoice =====
    Matches each product line to a synced QuickBooks Item (by name) and the
    order's customer to a synced QuickBooks Customer (by name), using the

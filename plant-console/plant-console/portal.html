@@ -111,6 +111,11 @@ main{max-width:980px;margin:0 auto;padding:18px calc(16px + env(safe-area-inset-
 .crow{display:flex;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px solid var(--line);font-size:14px}
 .crow .cn{flex:1;min-width:0}
 .crow .cn small{display:block;color:var(--muted);font-size:12px}
+.crow .cline{display:flex;align-items:center;gap:7px;margin-top:4px}
+.crow .cline .cqty{font-weight:700;font-size:14px}
+.crow .cunit{height:34px;padding:0 6px;border:1px solid var(--line);border-radius:8px;font-size:13px;background:var(--panel);color:var(--ink)}
+.crow .cline .cmul{color:var(--muted);font-size:12.5px}
+.crow .camt{font-weight:700;white-space:nowrap;align-self:center}
 .ocard{border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:12px;background:var(--panel)}
 .ocard .ohead{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin-bottom:8px}
 .ocard .otitle{font-weight:700;font-size:15px}
@@ -348,9 +353,10 @@ function renderPending(){
     var anyCount=(o.lines||[]).some(function(l){ return l.finalCount && String(l.finalCount).trim(); });
     var lines=(o.lines||[]).map(function(l){
       var fc=l.finalCount && String(l.finalCount).trim();
+      var u=l.unit?(' '+esc(l.unit)):'';
       var amt=fc
-        ? '<b>'+esc(fc)+'</b><small>ordered '+esc(l.quantity||'—')+'</small>'
-        : '<b>'+esc(l.quantity)+'</b>';
+        ? '<b>'+esc(fc)+'</b><small>ordered '+esc(l.quantity||'—')+u+'</small>'
+        : '<b>'+esc(l.quantity)+u+'</b>';
       return '<div class="pol"><span class="pnm">'+esc(l.product)+'</span><span class="polamt">'+amt+'</span></div>';
     }).join('');
     var when=o.placedAt?new Date(o.placedAt).toLocaleDateString('en-US',{month:'short',day:'numeric'}):fmtDate(o.date);
@@ -447,6 +453,14 @@ $('sheet').addEventListener('click',function(e){ if(e.target===$('sheet')) close
 document.addEventListener('keydown',function(e){ if(e.key==='Escape') closeSheet(); });
 
 /* ---------- Place an order ---------- */
+// Unit list — KEEP IN SYNC with Plant Console (index.html ORDER_UNITS) so a
+// unit a customer picks shows the same on the office side.
+var ORDER_UNITS=['cases','boxes','lbs','kg','pieces','bags','each'];
+var DEFAULT_UNIT='cases';
+function unitOptions(sel){
+  var s=String(sel||'').toLowerCase();
+  return ORDER_UNITS.map(function(u){ return '<option value="'+u+'"'+(s===u?' selected':'')+'>'+u+'</option>'; }).join('');
+}
 var ordState={ products:[], cart:{}, q:'' };
 $('bNewOrder').addEventListener('click', openOrder);
 $('oBack').addEventListener('click', closeOrder);
@@ -498,7 +512,11 @@ $('oList').addEventListener('input',function(e){
 function setQty(name, qty){
   qty=Math.max(0, Math.min(99999, parseInt(qty,10)||0));
   var p=ordState.products.find(function(x){return x.name===name;}); if(!p) return 0;
-  if(qty<=0) delete ordState.cart[name]; else ordState.cart[name]={product:p.name, price:p.price, desc:p.desc||'', qty:qty};
+  if(qty<=0){ delete ordState.cart[name]; }
+  else {
+    var prevUnit=ordState.cart[name] && ordState.cart[name].unit;
+    ordState.cart[name]={product:p.name, price:p.price, desc:p.desc||'', qty:qty, unit:prevUnit||DEFAULT_UNIT};
+  }
   updateCartBar(); return qty;
 }
 function cartItems(){ return Object.keys(ordState.cart).map(function(k){return ordState.cart[k];}); }
@@ -512,16 +530,25 @@ function updateCartBar(){
 }
 function reviewOrder(){
   var items=cartItems(); if(!items.length) return; var tot=cartTotal();
-  var rows=items.map(function(c){ return '<div class="crow"><div class="cn">'+esc(c.product)+'<small>'+c.qty+' × '+(c.price>0?money(c.price):'price TBD')+'</small></div><div style="font-weight:700;white-space:nowrap">'+(c.price>0?money(c.price*c.qty):'—')+'</div></div>'; }).join('');
+  var rows=items.map(function(c){
+    return '<div class="crow"><div class="cn">'+esc(c.product)
+      +'<div class="cline"><span class="cqty">'+c.qty+'</span>'
+        +'<select class="cunit" data-u="'+esc(c.product)+'">'+unitOptions(c.unit)+'</select>'
+        +'<span class="cmul">× '+(c.price>0?money(c.price):'price TBD')+'</span></div>'
+      +'</div><div class="camt">'+(c.price>0?money(c.price*c.qty):'—')+'</div></div>';
+  }).join('');
   openSheet('<h2 style="font-family:var(--cond);margin:0 0 4px;font-size:21px">Review your order</h2>'
     +'<p style="color:var(--muted);margin:0 0 12px;font-size:13px">'+esc(state.cust?state.cust.name:'')+' · added to your next delivery</p>'
     +rows
     +'<div class="crow" style="border:0;font-weight:800"><div>Estimated total</div><div>'+(tot>0?money(tot):'—')+'</div></div>'
-    +'<p style="color:var(--muted);font-size:12px;margin:6px 0 12px">Final price may change with actual weight. No date needed — we add it to your next run.</p>'
+    +'<p style="color:var(--muted);font-size:12px;margin:6px 0 12px">Pick how you count each item (cases, lbs…). Final price may change with actual weight. No date needed — we add it to your next run.</p>'
     +'<label style="font-weight:600;font-size:13px;display:block;margin-bottom:6px">Note (optional)</label>'
     +'<textarea id="oNote" class="field" rows="2" style="height:auto;padding:10px 12px;resize:vertical" placeholder="Anything we should know?"></textarea>'
     +'<button class="btn btn-primary" id="oSubmit" type="button" style="width:100%;margin-top:14px">Place order</button>'
     +'<button class="btn" id="oCancel" type="button" style="width:100%;margin-top:8px">Keep editing</button>');
+  [].forEach.call($('sheetBody').querySelectorAll('.cunit'),function(sel){
+    sel.addEventListener('change',function(){ var nm=sel.getAttribute('data-u'); if(ordState.cart[nm]) ordState.cart[nm].unit=sel.value; });
+  });
   $('oCancel').onclick=closeSheet;
   $('oSubmit').onclick=submitOrder;
 }
@@ -530,7 +557,7 @@ async function submitOrder(){
   var btn=$('oSubmit'); btn.disabled=true; btn.textContent='Placing…';
   var note=($('oNote')&&$('oNote').value||'').trim();
   try{
-    var j=await post('place-order?c='+encodeURIComponent(state.cust.id), { lines: items.map(function(c){return {product:c.product, description:c.desc, quantity:String(c.qty)};}), note:note });
+    var j=await post('place-order?c='+encodeURIComponent(state.cust.id), { lines: items.map(function(c){return {product:c.product, description:c.desc, quantity:String(c.qty), unit:c.unit||DEFAULT_UNIT};}), note:note });
     ordState.cart={};
     openSheet('<div style="text-align:center;padding:10px 0">'
       +'<div style="font-size:46px;line-height:1">✅</div>'

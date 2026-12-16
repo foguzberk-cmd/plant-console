@@ -228,7 +228,7 @@ th{font-size:12.5px;color:var(--muted);font-weight:600}
     <div id="oList"></div>
   </main>
   <div id="oCartBar" class="hidden">
-    <div class="csum"><b id="oCartLine">0 items</b><span>Prices are estimates — final may vary by weight</span></div>
+    <div class="csum"><b id="oCartLine">0 items</b><span>Added to your next delivery</span></div>
     <button class="btn btn-primary" id="oReview" type="button" disabled>Review</button>
   </div>
 </section>
@@ -490,10 +490,9 @@ function renderProducts(){
     var hdr='';
     if(showHdr){ var sec=p.usual?'u':'a'; if(sec!==lastSec){ lastSec=sec; hdr='<div style="font-weight:700;font-size:13px;color:var(--muted);margin:14px 0 6px">'+(sec==='u'?'Your usual items':'All products')+'</div>'; } }
     var qty=ordState.cart[p.name]?ordState.cart[p.name].qty:0;
-    var priceTxt=p.price>0?money(p.price):'Call for price';
     return hdr+'<div class="prow'+(qty>0?' inCart':'')+'">'
       +'<div class="pinfo"><b>'+esc(p.name)+(p.usual?'<span class="usualtag">usual</span>':'')+'</b>'
-        +'<div class="pmeta">'+priceTxt+(p.group?' · '+esc(p.group):'')+'</div></div>'
+        +(p.group?'<div class="pmeta">'+esc(p.group)+'</div>':'')+'</div>'
       +'<div class="pqty">'+(qty>0
         ?'<div class="pqrow"><button class="stepper" data-act="dec" data-name="'+esc(p.name)+'">−</button><input class="qnum" type="number" inputmode="numeric" min="0" value="'+qty+'" data-name="'+esc(p.name)+'" aria-label="Quantity"><button class="stepper" data-act="inc" data-name="'+esc(p.name)+'">+</button></div>'
           +'<select class="punit" data-u="'+esc(p.name)+'" aria-label="Unit">'+unitOptions(ordState.cart[p.name]?ordState.cart[p.name].unit:DEFAULT_UNIT)+'</select>'
@@ -522,33 +521,30 @@ function setQty(name, qty){
   if(qty<=0){ delete ordState.cart[name]; }
   else {
     var prevUnit=ordState.cart[name] && ordState.cart[name].unit;
-    ordState.cart[name]={product:p.name, price:p.price, desc:p.desc||'', qty:qty, unit:prevUnit||DEFAULT_UNIT};
+    ordState.cart[name]={product:p.name, desc:p.desc||'', qty:qty, unit:prevUnit||DEFAULT_UNIT};
   }
   updateCartBar(); return qty;
 }
 function cartItems(){ return Object.keys(ordState.cart).map(function(k){return ordState.cart[k];}); }
-function cartTotal(){ return cartItems().reduce(function(t,c){return t+(c.price>0?c.price*c.qty:0);},0); }
 function updateCartBar(){
   var items=cartItems(); var bar=$('oCartBar');
   if(!items.length){ bar.classList.add('hidden'); $('oReview').disabled=true; return; }
   bar.classList.remove('hidden'); $('oReview').disabled=false;
-  var n=items.reduce(function(t,c){return t+c.qty;},0), tot=cartTotal();
-  $('oCartLine').textContent=items.length+' product'+(items.length!==1?'s':'')+' · qty '+n+(tot>0?' · ~'+money(tot):'');
+  var n=items.reduce(function(t,c){return t+c.qty;},0);
+  $('oCartLine').textContent=items.length+' product'+(items.length!==1?'s':'')+' · qty '+n;
 }
 function reviewOrder(){
-  var items=cartItems(); if(!items.length) return; var tot=cartTotal();
+  var items=cartItems(); if(!items.length) return;
   var rows=items.map(function(c){
     return '<div class="crow"><div class="cn">'+esc(c.product)
       +'<div class="cline"><span class="cqty">'+c.qty+'</span>'
-        +'<select class="cunit" data-u="'+esc(c.product)+'">'+unitOptions(c.unit)+'</select>'
-        +'<span class="cmul">× '+(c.price>0?money(c.price):'price TBD')+'</span></div>'
-      +'</div><div class="camt">'+(c.price>0?money(c.price*c.qty):'—')+'</div></div>';
+        +'<select class="cunit" data-u="'+esc(c.product)+'">'+unitOptions(c.unit)+'</select></div>'
+      +'</div></div>';
   }).join('');
   openSheet('<h2 style="font-family:var(--cond);margin:0 0 4px;font-size:21px">Review your order</h2>'
     +'<p style="color:var(--muted);margin:0 0 12px;font-size:13px">'+esc(state.cust?state.cust.name:'')+' · added to your next delivery</p>'
     +rows
-    +'<div class="crow" style="border:0;font-weight:800"><div>Estimated total</div><div>'+(tot>0?money(tot):'—')+'</div></div>'
-    +'<p style="color:var(--muted);font-size:12px;margin:6px 0 12px">Pick how you count each item (cases, lbs…). Final price may change with actual weight. No date needed — we add it to your next run.</p>'
+    +'<p style="color:var(--muted);font-size:12px;margin:10px 0 12px">Pick how you count each item (Box, Lbs, Pcs). No date needed — we add it to your next run.</p>'
     +'<label style="font-weight:600;font-size:13px;display:block;margin-bottom:6px">Note (optional)</label>'
     +'<textarea id="oNote" class="field" rows="2" style="height:auto;padding:10px 12px;resize:vertical" placeholder="Anything we should know?"></textarea>'
     +'<button class="btn btn-primary" id="oSubmit" type="button" style="width:100%;margin-top:14px">Place order</button>'

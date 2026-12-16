@@ -3274,7 +3274,9 @@ self.addEventListener('notificationclick',function(e){
         } catch (e) { /* usuals are a nicety; never fail the catalog over it */ }
         const out = prods.map(it => {
           const key = String(it.name || '').trim().toUpperCase();
-          return { name: it.name, price: Number(it.price || 0), group: it.groupName || '', desc: (it.description && it.description.trim().toUpperCase() !== key) ? it.description : '', usual: !!usual[key], last: usual[key] || '' };
+          // Prices are intentionally NOT sent to the customer portal (hidden
+          // from customers): only name, group and description go out.
+          return { name: it.name, group: it.groupName || '', desc: (it.description && it.description.trim().toUpperCase() !== key) ? it.description : '', usual: !!usual[key], last: usual[key] || '' };
         }).sort((a, b) => (b.usual - a.usual) || (b.last.localeCompare(a.last)) || a.name.localeCompare(b.name));
         return sendJ(200, { products: out });
       }

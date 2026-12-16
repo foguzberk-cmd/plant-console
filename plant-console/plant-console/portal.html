@@ -98,7 +98,9 @@ main{max-width:980px;margin:0 auto;padding:18px calc(16px + env(safe-area-inset-
 .prow .pinfo b{display:block;font-size:14px}
 .prow .pinfo .pmeta{font-size:12px;color:var(--muted)}
 .usualtag{display:inline-block;font-size:10px;font-weight:700;color:#1f5f73;background:#e6f1f6;border-radius:5px;padding:1px 6px;margin-left:6px;vertical-align:middle}
-.pqty{display:flex;align-items:center;gap:6px;flex:none}
+.pqty{display:flex;flex-direction:column;align-items:flex-end;gap:6px;flex:none}
+.pqrow{display:flex;align-items:center;gap:6px}
+.punit{height:34px;padding:0 8px;border:1px solid var(--line);border-radius:9px;font-size:13px;background:var(--panel);color:var(--ink);min-width:92px;text-align:center}
 .stepper{width:36px;height:36px;border:1px solid var(--line);border-radius:9px;background:#fff;font-size:20px;font-weight:700;color:var(--brand);line-height:1;display:flex;align-items:center;justify-content:center;flex:none;padding:0}
 .stepper:disabled{opacity:.4}
 .qnum{width:52px;height:36px;text-align:center;border:1px solid var(--line);border-radius:9px;font-size:15px;font-weight:700;padding:0}
@@ -493,7 +495,8 @@ function renderProducts(){
       +'<div class="pinfo"><b>'+esc(p.name)+(p.usual?'<span class="usualtag">usual</span>':'')+'</b>'
         +'<div class="pmeta">'+priceTxt+(p.group?' · '+esc(p.group):'')+'</div></div>'
       +'<div class="pqty">'+(qty>0
-        ?'<button class="stepper" data-act="dec" data-name="'+esc(p.name)+'">−</button><input class="qnum" type="number" inputmode="numeric" min="0" value="'+qty+'" data-name="'+esc(p.name)+'" aria-label="Quantity"><button class="stepper" data-act="inc" data-name="'+esc(p.name)+'">+</button>'
+        ?'<div class="pqrow"><button class="stepper" data-act="dec" data-name="'+esc(p.name)+'">−</button><input class="qnum" type="number" inputmode="numeric" min="0" value="'+qty+'" data-name="'+esc(p.name)+'" aria-label="Quantity"><button class="stepper" data-act="inc" data-name="'+esc(p.name)+'">+</button></div>'
+          +'<select class="punit" data-u="'+esc(p.name)+'" aria-label="Unit">'+unitOptions(ordState.cart[p.name]?ordState.cart[p.name].unit:DEFAULT_UNIT)+'</select>'
         :'<button class="addbtn" data-act="inc" data-name="'+esc(p.name)+'">Add</button>')
       +'</div></div>';
   }).join('');
@@ -508,6 +511,10 @@ $('oList').addEventListener('input',function(e){
   var inp=e.target.closest('input.qnum'); if(!inp) return;
   var q=setQty(inp.getAttribute('data-name'), inp.value);
   var row=inp.closest('.prow'); if(row) row.classList.toggle('inCart', q>0);
+});
+$('oList').addEventListener('change',function(e){
+  var sel=e.target.closest('select.punit'); if(!sel) return;
+  var nm=sel.getAttribute('data-u'); if(ordState.cart[nm]) ordState.cart[nm].unit=sel.value;
 });
 function setQty(name, qty){
   qty=Math.max(0, Math.min(99999, parseInt(qty,10)||0));

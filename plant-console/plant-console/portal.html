@@ -457,11 +457,11 @@ document.addEventListener('keydown',function(e){ if(e.key==='Escape') closeSheet
 /* ---------- Place an order ---------- */
 // Unit list — KEEP IN SYNC with Plant Console (index.html ORDER_UNITS) so a
 // unit a customer picks shows the same on the office side.
-var ORDER_UNITS=['cases','boxes','lbs','kg','pieces','bags','each'];
-var DEFAULT_UNIT='cases';
+var ORDER_UNITS=['Box','Lbs','Pcs'];
+var DEFAULT_UNIT='Box';
 function unitOptions(sel){
-  var s=String(sel||'').toLowerCase();
-  return ORDER_UNITS.map(function(u){ return '<option value="'+u+'"'+(s===u?' selected':'')+'>'+u+'</option>'; }).join('');
+  var sl=String(sel||'').trim().toLowerCase();
+  return ORDER_UNITS.map(function(u){ return '<option value="'+u+'"'+(u.toLowerCase()===sl?' selected':'')+'>'+u+'</option>'; }).join('');
 }
 var ordState={ products:[], cart:{}, q:'' };
 $('bNewOrder').addEventListener('click', openOrder);

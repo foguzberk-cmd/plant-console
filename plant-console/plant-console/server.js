@@ -5899,6 +5899,13 @@ self.addEventListener('notificationclick',function(e){
           // the order from scratch, so any field not copied here is lost).
           saved.poNumber = orders[idx].poNumber || '';
           if (orders[idx].fromInvoice) saved.fromInvoice = true;
+          // Portal origin is permanent too (Dec 2026): this endpoint rebuilds
+          // the order from scratch and the office edit form doesn't send these
+          // back, so without carrying them over, assigning a driver / entering
+          // a count would strip fromPortal and the order would vanish from the
+          // customer's "My orders" tab.
+          if (orders[idx].fromPortal) saved.fromPortal = true;
+          if (orders[idx].portalNote) saved.portalNote = orders[idx].portalNote;
           // Edit tracking (Nov 2026): who changed what, from the logged-in
           // account on the server — never taken from the browser. A save that
           // changes nothing (repeat/auto save) adds no history entry.

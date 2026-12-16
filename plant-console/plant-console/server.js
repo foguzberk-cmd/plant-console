@@ -3056,8 +3056,27 @@ self.addEventListener('fetch',e=>{
         const creditMemos = Object.values(cmMap).map(c => ({ id: c.Id, number: c.DocNumber || '', date: (c.TxnDate || '').slice(0, 10), total: Number(c.TotalAmt || 0), remaining: Number(c.Balance || 0),
           applied: (applied[c.Id] || []).sort((a, b) => b.date.localeCompare(a.date)) })).sort((a, b) => b.date.localeCompare(a.date));
         const availableCredit = creditMemos.reduce((t, c) => t + c.remaining, 0) + payRows.reduce((t, p) => t + (p.unapplied > 0 ? p.unapplied : 0), 0);
+        // Orders this customer placed through the portal, so they can see what's
+        // been received and what's still being prepared. Pending (not yet
+        // shipped) first, then recently shipped ones for the last 45 days so a
+        // completed order confirms rather than just vanishing.
+        let pendingOrders = [];
+        try {
+          const sd = await readSharedData();
+          const cutoff = new Date(Date.now() - 45 * 86400000).toISOString().slice(0, 10);
+          pendingOrders = (Array.isArray(sd.orders) ? sd.orders : [])
+            .filter(o => o && o.fromPortal && String(o.customer || '') === String(cust.name) && (!o.shipped || String(o.date || '') >= cutoff))
+            .map(o => ({
+              poNumber: o.poNumber || '', date: String(o.date || '').slice(0, 10),
+              placedAt: o.createdAt || '', note: o.portalNote || '',
+              shipped: !!o.shipped,
+              status: o.shipped ? 'Completed' : 'Received — being prepared',
+              lines: (Array.isArray(o.lines) ? o.lines : []).map(l => ({ product: (l && l.product) || '', quantity: (l && l.quantity != null) ? String(l.quantity) : '' }))
+            }))
+            .sort((a, b) => (a.shipped - b.shipped) || (b.placedAt || b.date).localeCompare(a.placedAt || a.date));
+        } catch (e) { /* orders are a nicety on the summary; never fail it over them */ }
         return sendJ(200, { customer: { id: cust.id, name: cust.name }, asOf: new Date().toISOString(), balance, overdue: balance - aging.current, aging, open: openS,
-          payments: payRows, creditMemos, availableCredit,
+          payments: payRows, creditMemos, availableCredit, pendingOrders,
           range: { custom: !!rFrom, from: rFrom, to: rTo, invoices: [since, invTo], payments: [payFrom, payTo], credits: [cmFrom, cmTo] },
           recent: recent.map(i => _invSummary(i, today)).sort((a, b) => b.date.localeCompare(a.date) || b.number.localeCompare(a.number)) });
       }

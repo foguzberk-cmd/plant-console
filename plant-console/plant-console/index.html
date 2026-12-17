@@ -1583,6 +1583,7 @@ var _deletedOrderIds={};
 var _recentlyAddedOrders={};
 var _deletedDrivers={};
 var itemLots={}; // GYRO / SUJUK lot # breakdown per item id (Nov 2026) — from the server, saved via /api/items/:id/lots
+var itemHalal={}; // halal status per item id (Dec 2026): 'halal' | 'not'; missing = unknown. From the server, saved via /api/items/:id/halal
 // Mirrors the above, for label template/layout saves: maps department name
 // -> the just-saved template object, for a grace period after a confirmed
 // save. Protects against the same timing gap — a pull already in flight
@@ -1894,6 +1895,7 @@ async function _pullSmallFromServerImpl(){
       });
     }
     if(data.itemLots && typeof data.itemLots==='object' && !Array.isArray(data.itemLots)) itemLots=data.itemLots;
+    if(data.itemHalal && typeof data.itemHalal==='object' && !Array.isArray(data.itemHalal)) itemHalal=data.itemHalal;
     if(data.txnLots && typeof data.txnLots==='object' && !Array.isArray(data.txnLots)){ txnLots=data.txnLots; _bumpTxnLots(); }
     if(data.ignoredDeliveryInvoices && typeof data.ignoredDeliveryInvoices==='object') ignoredDeliveryInvoices=data.ignoredDeliveryInvoices;
     if(data.itemFilterPrefs && typeof data.itemFilterPrefs==='object' && !Array.isArray(data.itemFilterPrefs) && Object.keys(data.itemFilterPrefs).length){
@@ -2058,6 +2060,7 @@ async function _pullFromServerImpl(opts){
       });
     }
     if(data.itemLots && typeof data.itemLots==='object' && !Array.isArray(data.itemLots)) itemLots=data.itemLots;
+    if(data.itemHalal && typeof data.itemHalal==='object' && !Array.isArray(data.itemHalal)) itemHalal=data.itemHalal;
     if(data.txnLots && typeof data.txnLots==='object' && !Array.isArray(data.txnLots)){ txnLots=data.txnLots; _bumpTxnLots(); }
     if(data.ignoredDeliveryInvoices && typeof data.ignoredDeliveryInvoices==='object') ignoredDeliveryInvoices=data.ignoredDeliveryInvoices;
     if(data.itemFilterPrefs && typeof data.itemFilterPrefs==='object' && !Array.isArray(data.itemFilterPrefs) && Object.keys(data.itemFilterPrefs).length){
@@ -2302,6 +2305,7 @@ async function _pushToServerImpl(){
           if(JSON.stringify(newCustomerAllowed)!==JSON.stringify(customerAllowed)){ customerAllowed=newCustomerAllowed; safeSetLocalJSON('pc_customerallowed',(customerAllowed)); }
         }
         if(smallData.itemLots && typeof smallData.itemLots==='object' && !Array.isArray(smallData.itemLots)) itemLots=smallData.itemLots;
+        if(smallData.itemHalal && typeof smallData.itemHalal==='object' && !Array.isArray(smallData.itemHalal)) itemHalal=smallData.itemHalal;
         if(smallData.txnLots && typeof smallData.txnLots==='object' && !Array.isArray(smallData.txnLots)){ txnLots=smallData.txnLots; _bumpTxnLots(); }
         if(smallData.ignoredDeliveryInvoices && typeof smallData.ignoredDeliveryInvoices==='object') ignoredDeliveryInvoices=smallData.ignoredDeliveryInvoices;
         if(smallData.itemFilterPrefs && typeof smallData.itemFilterPrefs==='object' && !Array.isArray(smallData.itemFilterPrefs)){
@@ -6331,7 +6335,7 @@ function _renderOrderRow(o){
               shortageBadge='<span title="Rescheduled to '+esc(l.rescheduledToDate||'the next day')+'" style="flex-shrink:0;font-size:10px;font-weight:700;color:#8a4a12;background:#ffdcb0;padding:2px 6px;border-radius:10px;white-space:nowrap">⚠ Out of stock — moved to '+esc(l.rescheduledToDate||'next day')+'</span>';
             }
             return '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:5px 8px;margin:0 -8px;border-radius:5px;'+procBg+'">'
-              +'<span onclick="showOrderDetailModal(\''+esc(o.id)+'\')" style="cursor:pointer;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>'+esc(l.product||'(no product)')+'</b>'+_qbDescSpan(l.product,l.description)+(l.description?' — '+esc(l.description):'')+'</span>'
+              +'<span onclick="showOrderDetailModal(\''+esc(o.id)+'\')" style="cursor:pointer;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>'+esc(l.product||'(no product)')+'</b>'+_halalBadgeForProduct(l.product,false)+_qbDescSpan(l.product,l.description)+(l.description?' — '+esc(l.description):'')+'</span>'
               +shortageBadge
               +(l.quantity?'<b style="flex-shrink:0;white-space:nowrap">'+esc(l.quantity)+(l.unit?' '+esc(l.unit):'')+'</b>':'')
               +'<label title="Needs processing" style="flex-shrink:0;display:flex;align-items:center;gap:4px;cursor:pointer;font-size:10.5px;color:#8a6d1a">'
@@ -16477,7 +16481,7 @@ function itemRow(it,avgDailyQtyById){
   var days=avgDaily>0?(onHand/avgDaily):(onHand>0?Infinity:0);
   return '<tr>'
     +'<td style="font-family:var(--mono);font-size:12px;color:var(--cold)">'+esc(it.sku||'—')+'</td>'
-    +'<td><div style="font-size:13.5px;font-weight:600">'+esc(it.name)+conflictBadge+'</div>'+_itemLotsBadgeHtml(it)+'</td>'
+    +'<td><div style="font-size:13.5px;font-weight:600">'+esc(it.name)+conflictBadge+_halalBadgeHtml(it,true)+'</div>'+_itemLotsBadgeHtml(it)+'</td>'
       +'<td style="font-size:12.5px;color:var(--muted);white-space:normal;min-width:180px">'+esc(it.description||'')+'</td>'
     +'<td style="font-family:var(--mono);font-size:13px;text-align:right;'+qtyColor+'">'+fmtNum2(onHand)+'</td>'
     +_lppCellHtml(it)
@@ -16661,7 +16665,7 @@ function itemsTableLoc(rows){
       : '';
     return '<tr>'
       +'<td style="font-family:var(--mono);font-size:12px;color:var(--cold)">'+esc(it.sku||'—')+'</td>'
-      +'<td><div style="font-size:13.5px;font-weight:600">'+esc(it.name)+conflictBadge+'</div>'+_itemLotsBadgeHtml(it)+'</td>'
+      +'<td><div style="font-size:13.5px;font-weight:600">'+esc(it.name)+conflictBadge+_halalBadgeHtml(it,true)+'</div>'+_itemLotsBadgeHtml(it)+'</td>'
       +'<td style="font-size:12.5px;color:var(--muted);white-space:normal;min-width:180px">'+esc(it.description||'')+'</td>'
       +'<td style="font-family:var(--mono);font-size:13px;text-align:right;'+qtyColor+'">'+fmtNum2(Number(r.locQty||0))+'</td>'
       +_lppCellHtml(it)
@@ -23876,6 +23880,70 @@ function _itemLotBreakdownHasContent(it){
   if(b.rows.some(function(r){ return Math.abs(r.net)>0.0005; })) return true;
   var hideZero=document.getElementById('hideZero')?document.getElementById('hideZero').checked:false;
   return !!(Math.abs(b.unknown)>0.0005 || (!hideZero && (_itemMissingLotCount(it)||_itemUnlottedCount(it))));
+}
+/* ===== Halal status (Dec 2026) =====
+   Per-item flag so staff (PC) and customers (portal) can see which products
+   are Halal and which are not yet confirmed. Stored server-side keyed by item
+   id (survives QuickBooks syncs). Three states: 'halal', 'not', and the
+   default 'unknown' (no record). The clickable badge on the Items page toggles
+   Halal ↔ Unknown; everywhere else the badge is display-only. */
+function _halalStatusOf(it){
+  if(!it) return 'unknown';
+  var s=itemHalal[it&&it.id!=null?it.id:''];
+  return (s==='halal'||s==='not')?s:'unknown';
+}
+function _halalBadgeHtml(it,clickable){
+  var s=_halalStatusOf(it), label,bg,fg,bd,title;
+  if(s==='halal'){ label='✓ Halal'; bg='#e3f6ea'; fg='#1f7a3d'; bd='#b7e4c6'; title='Halal'+(clickable?' — tap to mark unknown':''); }
+  else if(s==='not'){ label='Not Halal'; bg='#fdecea'; fg='#b8460b'; bd='#f3c6bd'; title='Not Halal'; }
+  else { label='Halal: ?'; bg='#eef1f4'; fg='#6b7280'; bd='#dde2e8'; title='Halal status unknown'+(clickable?' — tap to mark Halal':''); }
+  var id=String(it&&it.id!=null?it.id:'').replace(/\\/g,'\\\\').replace(/'/g,"\\'");
+  var clk=clickable?' onclick="event.stopPropagation();cycleItemHalal(\''+id+'\')"':'';
+  return '<span class="halal-badge" title="'+esc(title)+'"'+clk+' style="display:inline-flex;align-items:center;vertical-align:middle;margin-left:7px;padding:2px 7px;border-radius:6px;font-size:10px;font-weight:700;letter-spacing:.02em;background:'+bg+';color:'+fg+';border:1px solid '+bd+';white-space:nowrap'+(clickable?';cursor:pointer':'')+'">'+label+'</span>';
+}
+// Clickable badge toggles Halal ↔ Unknown (two states the office asked for).
+function cycleItemHalal(id){
+  if(!hasPerm('editItems')){ notify('You don\'t have permission to edit items.'); return; }
+  var cur=_halalStatusOf({id:id});
+  setItemHalal(id, cur==='halal'?'unknown':'halal');
+}
+window.cycleItemHalal=cycleItemHalal;
+async function setItemHalal(id,status){
+  var prev=itemHalal[id];
+  if(status==='halal'||status==='not') itemHalal[id]=status; else delete itemHalal[id];
+  if(typeof renderItemsTable==='function' && document.getElementById('itemsTableWrap')) renderItemsTable();
+  try{ if(typeof _renderOrdersWeekSummary==='function') _renderOrdersWeekSummary(); }catch(e){}
+  try{
+    var res=await fetch('/api/items/'+encodeURIComponent(id)+'/halal',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({status:status})});
+    if(!res.ok) throw new Error('HTTP '+res.status);
+  }catch(e){
+    if(prev==='halal'||prev==='not') itemHalal[id]=prev; else delete itemHalal[id];
+    if(typeof renderItemsTable==='function' && document.getElementById('itemsTableWrap')) renderItemsTable();
+    notify('Could not save Halal status — check your connection and try again.');
+  }
+}
+window.setItemHalal=setItemHalal;
+// Resolve an order line's product name to its item, so order rows can show the
+// halal badge. Matches full name first, then the last segment after ':'.
+var _itemByNameCache={len:-1,map:null};
+function _itemByProductName(name){
+  if(!name) return null;
+  if(_itemByNameCache.len!==items.length || !_itemByNameCache.map){
+    var m={};
+    for(var i=0;i<items.length;i++){ var it=items[i]; if(!it||!it.name) continue; var n=it.name.trim().toLowerCase(); if(!m[n]) m[n]=it; var last=n.indexOf(':')>=0?n.slice(n.lastIndexOf(':')+1).trim():n; if(last&&!m['last:'+last]) m['last:'+last]=it; }
+    _itemByNameCache={len:items.length,map:m};
+  }
+  var q=String(name).trim().toLowerCase();
+  var hit=_itemByNameCache.map[q]; if(hit) return hit;
+  var ql=q.indexOf(':')>=0?q.slice(q.lastIndexOf(':')+1).trim():q;
+  return _itemByNameCache.map['last:'+ql]||null;
+}
+// Badge for an order line. showUnknown=false hides the grey "Halal: ?" so busy
+// order lists only flag confirmed Halal / Not-Halal products.
+function _halalBadgeForProduct(name,showUnknown){
+  var it=_itemByProductName(name); if(!it) return '';
+  if(!showUnknown && _halalStatusOf(it)==='unknown') return '';
+  return _halalBadgeHtml(it,false);
 }
 function _itemLotsBadgeHtml(it){
   if(!_isGyroItem(it)) return '';

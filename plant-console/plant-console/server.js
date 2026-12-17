@@ -4379,7 +4379,7 @@ self.addEventListener('notificationclick',function(e){
   // else (the default) means "unknown". Kept in shared data keyed by item id —
   // the same stable id lots use — so it survives QuickBooks re-syncs.
   if (url.startsWith('/api/items/') && url.endsWith('/halal') && req.method === 'POST') {
-    const session = requirePerm(req, res, 'editItems'); if (!session) return;
+    const session = requireAdmin(req, res); if (!session) return; // admin only
     const itemId = decodeURIComponent(url.slice('/api/items/'.length, -'/halal'.length));
     try {
       const body = JSON.parse((await readRequestBody(req)) || '{}');

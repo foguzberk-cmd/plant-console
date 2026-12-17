@@ -98,6 +98,10 @@ main{max-width:980px;margin:0 auto;padding:18px calc(16px + env(safe-area-inset-
 .prow .pinfo b{display:block;font-size:14px}
 .prow .pinfo .pmeta{font-size:12px;color:var(--muted)}
 .usualtag{display:inline-block;font-size:10px;font-weight:700;color:#1f5f73;background:#e6f1f6;border-radius:5px;padding:1px 6px;margin-left:6px;vertical-align:middle}
+.hbadge{display:inline-block;font-size:10px;font-weight:700;border-radius:5px;padding:1px 6px;margin-left:6px;vertical-align:middle;white-space:nowrap;border:1px solid transparent}
+.hb-yes{color:#1f7a3d;background:#e3f6ea;border-color:#b7e4c6}
+.hb-no{color:#b8460b;background:#fdecea;border-color:#f3c6bd}
+.hb-unk{color:#6b7280;background:#eef1f4;border-color:#dde2e8}
 .pqty{display:flex;flex-direction:column;align-items:flex-end;gap:6px;flex:none}
 .pqrow{display:flex;align-items:center;gap:6px}
 .punit{height:34px;padding:0 8px;border:1px solid var(--line);border-radius:9px;font-size:13px;background:var(--panel);color:var(--ink);min-width:92px;text-align:center}
@@ -359,7 +363,7 @@ function renderPending(){
       var amt=fc
         ? '<b>'+esc(fc)+u+'</b><small>ordered '+esc(l.quantity||'—')+u+'</small>'
         : '<b>'+esc(l.quantity)+u+'</b>';
-      return '<div class="pol"><span class="pnm">'+esc(l.product)+'</span><span class="polamt">'+amt+'</span></div>';
+      return '<div class="pol"><span class="pnm">'+esc(l.product)+halalBadge(l.halal)+'</span><span class="polamt">'+amt+'</span></div>';
     }).join('');
     var when=o.placedAt?new Date(o.placedAt).toLocaleDateString('en-US',{month:'short',day:'numeric'}):fmtDate(o.date);
     var badge=o.shipped
@@ -463,6 +467,11 @@ function unitOptions(sel){
   var sl=String(sel||'').trim().toLowerCase();
   return ORDER_UNITS.map(function(u){ return '<option value="'+u+'"'+(u.toLowerCase()===sl?' selected':'')+'>'+u+'</option>'; }).join('');
 }
+function halalBadge(status){
+  if(status==='halal') return '<span class="hbadge hb-yes" title="Halal">✓ Halal</span>';
+  if(status==='not') return '<span class="hbadge hb-no" title="Not Halal">Not Halal</span>';
+  return '<span class="hbadge hb-unk" title="Halal status not confirmed">Halal: ?</span>';
+}
 var ordState={ products:[], cart:{}, q:'' };
 $('bNewOrder').addEventListener('click', openOrder);
 $('oBack').addEventListener('click', closeOrder);
@@ -491,7 +500,7 @@ function renderProducts(){
     if(showHdr){ var sec=p.usual?'u':'a'; if(sec!==lastSec){ lastSec=sec; hdr='<div style="font-weight:700;font-size:13px;color:var(--muted);margin:14px 0 6px">'+(sec==='u'?'Your usual items':'All products')+'</div>'; } }
     var qty=ordState.cart[p.name]?ordState.cart[p.name].qty:0;
     return hdr+'<div class="prow'+(qty>0?' inCart':'')+'">'
-      +'<div class="pinfo"><b>'+esc(p.name)+(p.usual?'<span class="usualtag">usual</span>':'')+'</b>'
+      +'<div class="pinfo"><b>'+esc(p.name)+(p.usual?'<span class="usualtag">usual</span>':'')+halalBadge(p.halal)+'</b>'
         +(p.group?'<div class="pmeta">'+esc(p.group)+'</div>':'')+'</div>'
       +'<div class="pqty">'+(qty>0
         ?'<div class="pqrow"><button class="stepper" data-act="dec" data-name="'+esc(p.name)+'">−</button><input class="qnum" type="number" inputmode="numeric" min="0" value="'+qty+'" data-name="'+esc(p.name)+'" aria-label="Quantity"><button class="stepper" data-act="inc" data-name="'+esc(p.name)+'">+</button></div>'
@@ -521,7 +530,7 @@ function setQty(name, qty){
   if(qty<=0){ delete ordState.cart[name]; }
   else {
     var prevUnit=ordState.cart[name] && ordState.cart[name].unit;
-    ordState.cart[name]={product:p.name, desc:p.desc||'', qty:qty, unit:prevUnit||DEFAULT_UNIT};
+    ordState.cart[name]={product:p.name, desc:p.desc||'', qty:qty, unit:prevUnit||DEFAULT_UNIT, halal:p.halal};
   }
   updateCartBar(); return qty;
 }
@@ -536,7 +545,7 @@ function updateCartBar(){
 function reviewOrder(){
   var items=cartItems(); if(!items.length) return;
   var rows=items.map(function(c){
-    return '<div class="crow"><div class="cn">'+esc(c.product)
+    return '<div class="crow"><div class="cn">'+esc(c.product)+halalBadge(c.halal)
       +'<div class="cline"><span class="cqty">'+c.qty+'</span>'
         +'<select class="cunit" data-u="'+esc(c.product)+'">'+unitOptions(c.unit)+'</select></div>'
       +'</div></div>';

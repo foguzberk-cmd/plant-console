@@ -3197,6 +3197,22 @@ self.addEventListener('notificationclick',function(e){
         try {
           const sd = await readSharedData();
           const cutoff = new Date(Date.now() - 45 * 86400000).toISOString().slice(0, 10);
+          // Product name -> halal status, so each order line can carry its badge.
+          const halalMap2 = sd.itemHalal || {};
+          const itemsTxn2 = await readItemsTxnData();
+          const nameHalal = {};
+          (itemsTxn2.items || []).forEach(it => {
+            if (!it || !it.name) return;
+            const hs = halalMap2[it.id]; const v = (hs === 'halal' || hs === 'not') ? hs : 'unknown';
+            const n = String(it.name).trim().toLowerCase(); if (!(n in nameHalal)) nameHalal[n] = v;
+            const last = n.indexOf(':') >= 0 ? n.slice(n.lastIndexOf(':') + 1).trim() : n; if (last && !('last:' + last in nameHalal)) nameHalal['last:' + last] = v;
+          });
+          const halalFor = name => {
+            const q = String(name || '').trim().toLowerCase(); if (!q) return 'unknown';
+            if (q in nameHalal) return nameHalal[q];
+            const ql = q.indexOf(':') >= 0 ? q.slice(q.lastIndexOf(':') + 1).trim() : q;
+            return ('last:' + ql in nameHalal) ? nameHalal['last:' + ql] : 'unknown';
+          };
           pendingOrders = (Array.isArray(sd.orders) ? sd.orders : [])
             .filter(o => o && o.fromPortal && String(o.customer || '') === String(cust.name) && (!o.shipped || String(o.date || '') >= cutoff))
             .map(o => ({
@@ -3204,7 +3220,7 @@ self.addEventListener('notificationclick',function(e){
               placedAt: o.createdAt || '', note: o.portalNote || '',
               shipped: !!o.shipped,
               status: o.shipped ? 'Completed' : 'Received — being prepared',
-              lines: (Array.isArray(o.lines) ? o.lines : []).map(l => ({ product: (l && l.product) || '', quantity: (l && l.quantity != null) ? String(l.quantity) : '', unit: (l && l.unit) ? String(l.unit) : '', finalCount: (l && l.finalCount != null) ? String(l.finalCount).trim() : '' }))
+              lines: (Array.isArray(o.lines) ? o.lines : []).map(l => ({ product: (l && l.product) || '', quantity: (l && l.quantity != null) ? String(l.quantity) : '', unit: (l && l.unit) ? String(l.unit) : '', finalCount: (l && l.finalCount != null) ? String(l.finalCount).trim() : '', halal: halalFor(l && l.product) }))
             }))
             .sort((a, b) => (a.shipped - b.shipped) || (b.placedAt || b.date).localeCompare(a.placedAt || a.date));
         } catch (e) { /* orders are a nicety on the summary; never fail it over them */ }
@@ -3261,6 +3277,7 @@ self.addEventListener('notificationclick',function(e){
       // the top for quick reordering.
       if (url === '/portal/api/products' && req.method === 'GET') {
         const itemsTxn = await readItemsTxnData();
+        const halalMap = (await readSharedData()).itemHalal || {};
         const prods = (itemsTxn.items || []).filter(it => it && it.name && it.active !== false && it.type !== 'Category' && it.type !== 'Service' && !(typeof it.id === 'string' && it.id.indexOf('__') === 0));
         const yearAgo = new Date(Date.now() - 365 * 86400000).toISOString().slice(0, 10);
         const usual = {}; // UPPER product name -> most recent invoiced date
@@ -3275,8 +3292,9 @@ self.addEventListener('notificationclick',function(e){
         const out = prods.map(it => {
           const key = String(it.name || '').trim().toUpperCase();
           // Prices are intentionally NOT sent to the customer portal (hidden
-          // from customers): only name, group and description go out.
-          return { name: it.name, group: it.groupName || '', desc: (it.description && it.description.trim().toUpperCase() !== key) ? it.description : '', usual: !!usual[key], last: usual[key] || '' };
+          // from customers): only name, group, description and halal status go out.
+          const hs = halalMap[it.id]; const halal = (hs === 'halal' || hs === 'not') ? hs : 'unknown';
+          return { name: it.name, group: it.groupName || '', desc: (it.description && it.description.trim().toUpperCase() !== key) ? it.description : '', usual: !!usual[key], last: usual[key] || '', halal: halal };
         }).sort((a, b) => (b.usual - a.usual) || (b.last.localeCompare(a.last)) || a.name.localeCompare(b.name));
         return sendJ(200, { products: out });
       }
@@ -4271,6 +4289,7 @@ self.addEventListener('notificationclick',function(e){
       drivers: data.drivers,
       deletedDrivers: data.deletedDrivers,
       itemLots: data.itemLots || {},
+      itemHalal: data.itemHalal || {},
       txnLots: data.txnLots || {},
       ignoredDeliveryInvoices: data.ignoredDeliveryInvoices || {},
       itemFilterPrefs: data.itemFilterPrefs
@@ -4356,6 +4375,30 @@ self.addEventListener('notificationclick',function(e){
   // QuickBooks has no lot numbers, so the breakdown (lot # + quantity) is kept
   // here, separately from the synced item, so the QuickBooks sync can never
   // overwrite it. Requires "Edit items".
+  // Halal status per item (Dec 2026): 'halal' or 'not' are stored; anything
+  // else (the default) means "unknown". Kept in shared data keyed by item id —
+  // the same stable id lots use — so it survives QuickBooks re-syncs.
+  if (url.startsWith('/api/items/') && url.endsWith('/halal') && req.method === 'POST') {
+    const session = requirePerm(req, res, 'editItems'); if (!session) return;
+    const itemId = decodeURIComponent(url.slice('/api/items/'.length, -'/halal'.length));
+    try {
+      const body = JSON.parse((await readRequestBody(req)) || '{}');
+      const status = String(body.status || '').trim().toLowerCase();
+      let saved = 'unknown';
+      await updateSharedData(async (current) => {
+        const all = Object.assign({}, current.itemHalal || {});
+        if (status === 'halal' || status === 'not') { all[itemId] = status; saved = status; }
+        else { delete all[itemId]; saved = 'unknown'; } // unknown = absence
+        return { data: Object.assign({}, current, { itemHalal: all }) };
+      });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: true, status: saved }));
+    } catch (e) {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: e.message }));
+    }
+    return;
+  }
   if (url.startsWith('/api/items/') && url.endsWith('/lots') && req.method === 'POST') {
     const session = requirePerm(req, res, 'editItems'); if (!session) return;
     const itemId = decodeURIComponent(url.slice('/api/items/'.length, -'/lots'.length));

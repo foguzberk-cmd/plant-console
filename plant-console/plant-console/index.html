@@ -16481,7 +16481,8 @@ function itemRow(it,avgDailyQtyById){
   var days=avgDaily>0?(onHand/avgDaily):(onHand>0?Infinity:0);
   return '<tr>'
     +'<td style="font-family:var(--mono);font-size:12px;color:var(--cold)">'+esc(it.sku||'—')+'</td>'
-    +'<td><div style="font-size:13.5px;font-weight:600">'+esc(it.name)+conflictBadge+_halalBadgeHtml(it,true)+'</div>'+_itemLotsBadgeHtml(it)+'</td>'
+    +'<td><div style="font-size:13.5px;font-weight:600">'+esc(it.name)+conflictBadge+'</div>'+_itemLotsBadgeHtml(it)+'</td>'
+    +_halalCellHtml(it,(currentUser&&currentUser.role==='admin'))
       +'<td style="font-size:12.5px;color:var(--muted);white-space:normal;min-width:180px">'+esc(it.description||'')+'</td>'
     +'<td style="font-family:var(--mono);font-size:13px;text-align:right;'+qtyColor+'">'+fmtNum2(onHand)+'</td>'
     +_lppCellHtml(it)
@@ -16520,11 +16521,11 @@ function _lppCellHtml(it){
   var tip='Last bought'+(d?' '+d:'')+(lp.vendor?' from '+lp.vendor:'')+(lp.num?' ('+lp.num+')':'');
   return '<td style="font-family:var(--mono);font-size:13px;text-align:right" title="'+esc(tip)+'">'+fmtMoney(lp.price)+'</td>';
 }
-var _ITEMS_NCOLS=8; // columns in the main Items table (lot sub-rows span the rest)
+var _ITEMS_NCOLS=9; // columns in the main Items table (lot sub-rows span the rest) — includes the Halal column
 function itemsTable(list){
   if(!list.length) return '<div style="padding:28px 24px;text-align:center;color:var(--muted);font-size:13px">No items match the current filters.</div>';
   var avgDailyQtyById=_itemsAvgDailyQtySoldTrailing28();
-  return '<table class="txn-table"><thead><tr><th>SKU</th><th>Product Name</th><th>Sales Description</th><th style="text-align:right">Quantity</th><th style="text-align:right" title="Last purchase price: the unit price on the most recent QuickBooks bill for this product">LPP</th><th style="text-align:right" title="Sales price listed in QuickBooks">Price</th><th style="text-align:right;border-left:1.5px solid var(--line)" title="Current on-hand ÷ average daily units shipped over the trailing 28 days">Days of Supply</th><th></th></tr></thead><tbody>'+list.map(function(it){ return itemRow(it,avgDailyQtyById)+(_itemLotsCollapsed[it.id]?'':_itemLotSubRowsHtml(it,_ITEMS_NCOLS)); }).join('')+'</tbody></table>';
+  return '<table class="txn-table"><thead><tr><th>SKU</th><th>Product Name</th><th style="text-align:center" title="Halal status (admin can tap a badge to change it)">Halal</th><th>Sales Description</th><th style="text-align:right">Quantity</th><th style="text-align:right" title="Last purchase price: the unit price on the most recent QuickBooks bill for this product">LPP</th><th style="text-align:right" title="Sales price listed in QuickBooks">Price</th><th style="text-align:right;border-left:1.5px solid var(--line)" title="Current on-hand ÷ average daily units shipped over the trailing 28 days">Days of Supply</th><th></th></tr></thead><tbody>'+list.map(function(it){ return itemRow(it,avgDailyQtyById)+(_itemLotsCollapsed[it.id]?'':_itemLotSubRowsHtml(it,_ITEMS_NCOLS)); }).join('')+'</tbody></table>';
 }
 
 function renderItemsTable(){
@@ -16665,7 +16666,8 @@ function itemsTableLoc(rows){
       : '';
     return '<tr>'
       +'<td style="font-family:var(--mono);font-size:12px;color:var(--cold)">'+esc(it.sku||'—')+'</td>'
-      +'<td><div style="font-size:13.5px;font-weight:600">'+esc(it.name)+conflictBadge+_halalBadgeHtml(it,true)+'</div>'+_itemLotsBadgeHtml(it)+'</td>'
+      +'<td><div style="font-size:13.5px;font-weight:600">'+esc(it.name)+conflictBadge+'</div>'+_itemLotsBadgeHtml(it)+'</td>'
+    +_halalCellHtml(it,(currentUser&&currentUser.role==='admin'))
       +'<td style="font-size:12.5px;color:var(--muted);white-space:normal;min-width:180px">'+esc(it.description||'')+'</td>'
       +'<td style="font-family:var(--mono);font-size:13px;text-align:right;'+qtyColor+'">'+fmtNum2(Number(r.locQty||0))+'</td>'
       +_lppCellHtml(it)
@@ -16674,7 +16676,7 @@ function itemsTableLoc(rows){
       +'<button class="dots-btn" aria-label="Item actions" onclick="toggleItemMenu(event,this.dataset.id)" data-id="'+it.id+'"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:18px;height:18px;stroke:var(--muted)"><circle cx="12" cy="5" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="12" cy="19" r="1.5"/></svg></button>'
       +'</td></tr>';
   }).join('');
-  return '<table class="txn-table"><thead><tr><th>SKU</th><th>Product Name</th><th>Sales Description</th><th style="text-align:right">Qty here</th><th style="text-align:right" title="Last purchase price: the unit price on the most recent QuickBooks bill for this product">LPP</th><th style="text-align:right" title="Sales price listed in QuickBooks">Price</th><th></th></tr></thead><tbody>'+body+'</tbody></table>';
+  return '<table class="txn-table"><thead><tr><th>SKU</th><th>Product Name</th><th style="text-align:center" title="Halal status (admin can tap a badge to change it)">Halal</th><th>Sales Description</th><th style="text-align:right">Qty here</th><th style="text-align:right" title="Last purchase price: the unit price on the most recent QuickBooks bill for this product">LPP</th><th style="text-align:right" title="Sales price listed in QuickBooks">Price</th><th></th></tr></thead><tbody>'+body+'</tbody></table>';
 }
 
 
@@ -23892,18 +23894,22 @@ function _halalStatusOf(it){
   var s=itemHalal[it&&it.id!=null?it.id:''];
   return (s==='halal'||s==='not')?s:'unknown';
 }
-function _halalBadgeHtml(it,clickable){
+function _halalBadgeHtml(it,clickable,inline){
   var s=_halalStatusOf(it), label,bg,fg,bd,title;
   if(s==='halal'){ label='✓ Halal'; bg='#e3f6ea'; fg='#1f7a3d'; bd='#b7e4c6'; title='Halal'+(clickable?' — tap to mark unknown':''); }
   else if(s==='not'){ label='Not Halal'; bg='#fdecea'; fg='#b8460b'; bd='#f3c6bd'; title='Not Halal'; }
   else { label='Halal: ?'; bg='#eef1f4'; fg='#6b7280'; bd='#dde2e8'; title='Halal status unknown'+(clickable?' — tap to mark Halal':''); }
   var id=String(it&&it.id!=null?it.id:'').replace(/\\/g,'\\\\').replace(/'/g,"\\'");
   var clk=clickable?' onclick="event.stopPropagation();cycleItemHalal(\''+id+'\')"':'';
-  return '<span class="halal-badge" title="'+esc(title)+'"'+clk+' style="display:inline-flex;align-items:center;vertical-align:middle;margin-left:7px;padding:2px 7px;border-radius:6px;font-size:10px;font-weight:700;letter-spacing:.02em;background:'+bg+';color:'+fg+';border:1px solid '+bd+';white-space:nowrap'+(clickable?';cursor:pointer':'')+'">'+label+'</span>';
+  return '<span class="halal-badge" title="'+esc(title)+'"'+clk+' style="display:inline-flex;align-items:center;vertical-align:middle;'+(inline?'margin-left:7px;':'')+'padding:2px 7px;border-radius:6px;font-size:10px;font-weight:700;letter-spacing:.02em;background:'+bg+';color:'+fg+';border:1px solid '+bd+';white-space:nowrap'+(clickable?';cursor:pointer':'')+'">'+label+'</span>';
 }
-// Clickable badge toggles Halal ↔ Unknown (two states the office asked for).
+// The Halal column cell for the Items tables — badge centered in its own column.
+function _halalCellHtml(it,clickable){
+  return '<td style="text-align:center;white-space:nowrap">'+_halalBadgeHtml(it,clickable,false)+'</td>';
+}
+// Clickable badge toggles Halal ↔ Unknown — ADMIN ONLY.
 function cycleItemHalal(id){
-  if(!hasPerm('editItems')){ notify('You don\'t have permission to edit items.'); return; }
+  if(!(currentUser && currentUser.role==='admin')){ notify('Only an admin can change Halal status.'); return; }
   var cur=_halalStatusOf({id:id});
   setItemHalal(id, cur==='halal'?'unknown':'halal');
 }
@@ -23943,7 +23949,7 @@ function _itemByProductName(name){
 function _halalBadgeForProduct(name,showUnknown){
   var it=_itemByProductName(name); if(!it) return '';
   if(!showUnknown && _halalStatusOf(it)==='unknown') return '';
-  return _halalBadgeHtml(it,false);
+  return _halalBadgeHtml(it,false,true);
 }
 function _itemLotsBadgeHtml(it){
   if(!_isGyroItem(it)) return '';

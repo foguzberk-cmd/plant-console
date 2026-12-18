@@ -53,6 +53,9 @@
   /* Search boxes use type=search to stop Chrome's password autofill; hide the
      browser's native clear "×" since several have their own clear buttons. */
   input[type=search]::-webkit-search-cancel-button,input[type=search]::-webkit-search-decoration{-webkit-appearance:none;appearance:none}
+  /* Hidden decoy fields that absorb Chrome's login autofill so it stops
+     offering saved usernames on the real search boxes. */
+  .nofill-decoy{position:absolute!important;width:1px;height:1px;opacity:0;pointer-events:none;left:-9999px;top:-9999px;border:0;padding:0;margin:0}
   html,body{height:100%}
   body{font-family:var(--sans);color:var(--ink);background:var(--bg);-webkit-font-smoothing:antialiased;display:flex;min-height:100vh}
 
@@ -4669,6 +4672,7 @@ function renderOrdersPage(){
       +(hasPerm('editOrders')?'<button id="matchQbBtn" class="btn btn-sm" onclick="matchOrdersWithQuickBooks()" title="Checks each not-yet-shipped order for a matching QuickBooks Invoice (same customer, invoiced on or after the order date) and moves it to Shipped Orders. Also rescans for any 0-count line that hasn\'t been rescheduled to the next day yet.">Match with QuickBooks</button>':'')
       +'<button class="btn btn-sm" onclick="printProcessingSheet(orders.filter(function(o){return !o.shipped;}).map(function(o){return o.id;}),\'Processing — All Drivers\')" title="Prints every product across all Received Orders (any driver) that\'s checked as needing processing">🏭 Print processing sheet</button>'
       +'<button class="btn btn-sm" onclick="showManageDriversModal()" title="Add, rename, or remove drivers — renaming merges duplicates (e.g. two case variants of the same name) into one">🚚 Manage drivers</button>'
+      +'<input type="text" name="fakeuser-nofill" autocomplete="username" tabindex="-1" aria-hidden="true" class="nofill-decoy"/><input type="password" name="fakepass-nofill" autocomplete="new-password" tabindex="-1" aria-hidden="true" class="nofill-decoy"/>'
       +'<input id="ordersSearch" type="search" autocomplete="off" name="pc-nofill-orders" data-1p-ignore data-lpignore="true" data-form-type="other" readonly onfocus="this.removeAttribute(\'readonly\')" placeholder="Search customer, product, description, driver…" value="'+esc(_ordersSearchQuery)+'" oninput="_ordersSearchInput(this.value)" style="flex:1;min-width:220px;padding:9px 12px;border:1.5px solid var(--line);border-radius:9px;font-size:13px;background:var(--panel);color:var(--ink)"/>'
     +'</div>'
     +'<div id="newOrderFormWrap"></div>'
@@ -16415,6 +16419,7 @@ function renderItemsView(){
     <div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:18px;align-items:center">
       <div style="display:flex;align-items:center;gap:8px;background:var(--panel);border:1.5px solid var(--line);border-radius:8px;padding:7px 14px">
         <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:15px;height:15px;stroke:var(--muted)"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input type="text" name="fakeuser-nofill" autocomplete="username" tabindex="-1" aria-hidden="true" class="nofill-decoy"/><input type="password" name="fakepass-nofill" autocomplete="new-password" tabindex="-1" aria-hidden="true" class="nofill-decoy"/>
         <input id="itemSearch" aria-label="Search items" type="search" autocomplete="off" name="pc-nofill-items" data-1p-ignore data-lpignore="true" data-form-type="other" readonly onfocus="this.removeAttribute('readonly')" placeholder="Search by name, description or SKU…" oninput="renderItemsTable()" style="border:none;background:transparent;outline:none;font-family:var(--mono);font-size:12px;width:180px;color:var(--ink)"/>
       </div>
       <select id="itemLocFilter" aria-label="Filter by location" onchange="renderItemsTable()" style="padding:7px 12px;border:1.5px solid var(--line);border-radius:8px;font-family:var(--mono);font-size:12px;background:var(--panel);color:var(--ink);outline:none">
@@ -17278,6 +17283,7 @@ function _renderCustomersPanelBody(panel){
     <div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:18px;align-items:center">
       <div style="display:flex;align-items:center;gap:8px;background:var(--panel);border:1.5px solid var(--line);border-radius:8px;padding:7px 14px">
         <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:15px;height:15px;stroke:var(--muted)"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input type="text" name="fakeuser-nofill" autocomplete="username" tabindex="-1" aria-hidden="true" class="nofill-decoy"/><input type="password" name="fakepass-nofill" autocomplete="new-password" tabindex="-1" aria-hidden="true" class="nofill-decoy"/>
         <input id="cust-filter" aria-label="Search customers" type="search" autocomplete="off" name="pc-nofill-cust" data-1p-ignore data-lpignore="true" data-form-type="other" readonly onfocus="this.removeAttribute('readonly')" placeholder="Search customers or Sales Rep…" oninput="renderCustomersList()" style="border:none;background:transparent;outline:none;font-family:var(--mono);font-size:12px;width:200px;color:var(--ink)"/>
       </div>
       <select id="cust-dept" onchange="onCustomerDeptChange()" style="padding:7px 12px;border:1.5px solid var(--line);border-radius:8px;font-family:var(--mono);font-size:12px;background:var(--panel);color:var(--ink);outline:none">
@@ -17855,6 +17861,7 @@ function _renderVendorsPanelBody(panel){
       <span style="font-size:11px;color:var(--muted);font-style:italic">Checking a vendor here assigns it to "${esc(_vendPanelDept)}" — a vendor can only belong to one department, so checking it here moves it out of any other department it was in.</span>
     </div>
     <div style="display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap">
+      <input type="text" name="fakeuser-nofill" autocomplete="username" tabindex="-1" aria-hidden="true" class="nofill-decoy"/><input type="password" name="fakepass-nofill" autocomplete="new-password" tabindex="-1" aria-hidden="true" class="nofill-decoy"/>
       <input type="search" id="vend-filter" aria-label="Search vendors" autocomplete="off" name="pc-nofill-vend" data-1p-ignore data-lpignore="true" data-form-type="other" readonly onfocus="this.removeAttribute('readonly')" placeholder="Search vendors or Purch Rep…" oninput="renderVendorsList()" style="flex:1;min-width:200px;padding:8px 11px;border:1.5px solid var(--line);border-radius:8px;font-size:13px;background:var(--bg);color:var(--ink);outline:none"/>
       <button class="btn btn-sm" onclick="vendorSelectAll(true)">Select all</button>
       <button class="btn btn-sm" onclick="vendorSelectAll(false)">Clear all</button>

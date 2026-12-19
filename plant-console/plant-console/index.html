@@ -1590,6 +1590,7 @@ var _recentlyAddedOrders={};
 var _deletedDrivers={};
 var itemLots={}; // GYRO / SUJUK lot # breakdown per item id (Nov 2026) — from the server, saved via /api/items/:id/lots
 var itemHalal={}; // halal status per item id (Dec 2026): 'halal' | 'not'; missing = unknown. From the server, saved via /api/items/:id/halal
+var heldLots={}; // held lots per item id (Dec 2026): { itemId: { LOT#UPPER: {lot,by,at} } }. A held lot can't be shipped/assigned. Admin only, saved via /api/items/:id/lot-hold
 // Mirrors the above, for label template/layout saves: maps department name
 // -> the just-saved template object, for a grace period after a confirmed
 // save. Protects against the same timing gap — a pull already in flight
@@ -1902,6 +1903,7 @@ async function _pullSmallFromServerImpl(){
     }
     if(data.itemLots && typeof data.itemLots==='object' && !Array.isArray(data.itemLots)) itemLots=data.itemLots;
     if(data.itemHalal && typeof data.itemHalal==='object' && !Array.isArray(data.itemHalal)) itemHalal=data.itemHalal;
+    if(data.heldLots && typeof data.heldLots==='object' && !Array.isArray(data.heldLots)) heldLots=data.heldLots;
     if(data.txnLots && typeof data.txnLots==='object' && !Array.isArray(data.txnLots)){ txnLots=data.txnLots; _bumpTxnLots(); }
     if(data.ignoredDeliveryInvoices && typeof data.ignoredDeliveryInvoices==='object') ignoredDeliveryInvoices=data.ignoredDeliveryInvoices;
     if(data.itemFilterPrefs && typeof data.itemFilterPrefs==='object' && !Array.isArray(data.itemFilterPrefs) && Object.keys(data.itemFilterPrefs).length){
@@ -2067,6 +2069,7 @@ async function _pullFromServerImpl(opts){
     }
     if(data.itemLots && typeof data.itemLots==='object' && !Array.isArray(data.itemLots)) itemLots=data.itemLots;
     if(data.itemHalal && typeof data.itemHalal==='object' && !Array.isArray(data.itemHalal)) itemHalal=data.itemHalal;
+    if(data.heldLots && typeof data.heldLots==='object' && !Array.isArray(data.heldLots)) heldLots=data.heldLots;
     if(data.txnLots && typeof data.txnLots==='object' && !Array.isArray(data.txnLots)){ txnLots=data.txnLots; _bumpTxnLots(); }
     if(data.ignoredDeliveryInvoices && typeof data.ignoredDeliveryInvoices==='object') ignoredDeliveryInvoices=data.ignoredDeliveryInvoices;
     if(data.itemFilterPrefs && typeof data.itemFilterPrefs==='object' && !Array.isArray(data.itemFilterPrefs) && Object.keys(data.itemFilterPrefs).length){
@@ -2312,6 +2315,7 @@ async function _pushToServerImpl(){
         }
         if(smallData.itemLots && typeof smallData.itemLots==='object' && !Array.isArray(smallData.itemLots)) itemLots=smallData.itemLots;
         if(smallData.itemHalal && typeof smallData.itemHalal==='object' && !Array.isArray(smallData.itemHalal)) itemHalal=smallData.itemHalal;
+        if(smallData.heldLots && typeof smallData.heldLots==='object' && !Array.isArray(smallData.heldLots)) heldLots=smallData.heldLots;
         if(smallData.txnLots && typeof smallData.txnLots==='object' && !Array.isArray(smallData.txnLots)){ txnLots=smallData.txnLots; _bumpTxnLots(); }
         if(smallData.ignoredDeliveryInvoices && typeof smallData.ignoredDeliveryInvoices==='object') ignoredDeliveryInvoices=smallData.ignoredDeliveryInvoices;
         if(smallData.itemFilterPrefs && typeof smallData.itemFilterPrefs==='object' && !Array.isArray(smallData.itemFilterPrefs)){
@@ -21358,6 +21362,13 @@ function toggleLotMenu(e,itemId,lot){
   menu.innerHTML=''
     +'<button onclick="viewLotHistory(\''+esc(itemId)+'\',\''+_jsStrEsc(String(lot))+'\')" style="display:flex;align-items:center;gap:10px;width:100%;padding:11px 16px;border:none;background:none;cursor:pointer;font-family:var(--sans);font-size:13px;color:var(--ink);text-align:left"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:15px;height:15px;stroke:var(--cold)"><path d="M12 8v4l3 3M3.05 11a9 9 0 1 1 .5 4"/><path d="M3 4v5h5"/></svg>View lot history</button>'
     +'<button onclick="closeAllTxnMenus();goAssignLotsInTransactions(\''+nameJs+'\',{all:true,itemId:\''+_jsStrEsc(itemId)+'\'})" style="display:flex;align-items:center;gap:10px;width:100%;padding:11px 16px;border:none;border-top:1px solid var(--line);background:none;cursor:pointer;font-family:var(--sans);font-size:13px;color:var(--ink);text-align:left"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:15px;height:15px;stroke:#0f6e40"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>Assign lots in Transactions</button>';
+  // Hold / release this lot — ADMIN ONLY, not for the "no lot" bucket.
+  if(!isUnknown && currentUser && currentUser.role==='admin'){
+    var held=_isLotHeld(itemId,lot);
+    menu.innerHTML+=held
+      ? '<button onclick="closeAllTxnMenus();toggleLotHold(\''+_jsStrEsc(itemId)+'\',\''+_jsStrEsc(String(lot))+'\')" style="display:flex;align-items:center;gap:10px;width:100%;padding:11px 16px;border:none;border-top:1px solid var(--line);background:none;cursor:pointer;font-family:var(--sans);font-size:13px;color:#0f6e40;text-align:left"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:15px;height:15px;stroke:#0f6e40"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>🔓 Release lot</button>'
+      : '<button onclick="closeAllTxnMenus();toggleLotHold(\''+_jsStrEsc(itemId)+'\',\''+_jsStrEsc(String(lot))+'\')" style="display:flex;align-items:center;gap:10px;width:100%;padding:11px 16px;border:none;border-top:1px solid var(--line);background:none;cursor:pointer;font-family:var(--sans);font-size:13px;color:#92540b;text-align:left"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:15px;height:15px;stroke:#92540b"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>🔒 Hold lot</button>';
+  }
   document.body.appendChild(menu);
 }
 window.toggleLotMenu=toggleLotMenu;
@@ -23860,7 +23871,7 @@ function _itemLotSubRowsHtml(it,ncols){
   var shownRows=b.rows.filter(function(r){ return Math.abs(r.net)>0.0005; });
   var showUnknown = Math.abs(b.unknown)>0.0005 || (!hideZero && (miss || unlot));
   if(!shownRows.length && !showUnknown) return '';
-  var out=shownRows.map(function(r){ return '<tr class="lot-subrow" style="background:var(--bg)" title="In '+fmtNum2(r.inQty)+' − out '+fmtNum2(r.outQty)+'"><td></td><td style="padding-left:28px;font-size:12.5px;font-weight:600">↳ Lot #'+esc(r.lot)+'</td><td></td>'+qtyCell(r.net)+rest('<div style="display:flex;justify-content:flex-end;align-items:center">'+lotDots(r.lot)+'</div>')+'</tr>'; }).join('');
+  var out=shownRows.map(function(r){ var hold=_isLotHeld(it.id,r.lot)?_heldLotBadgeHtml():''; return '<tr class="lot-subrow" style="background:var(--bg)" title="In '+fmtNum2(r.inQty)+' − out '+fmtNum2(r.outQty)+'"><td></td><td style="padding-left:28px;font-size:12.5px;font-weight:600">↳ Lot #'+esc(r.lot)+hold+'</td><td></td>'+qtyCell(r.net)+rest('<div style="display:flex;justify-content:flex-end;align-items:center">'+lotDots(r.lot)+'</div>')+'</tr>'; }).join('');
   if(showUnknown){
     // The Unknown-lot balance is QuickBooks on-hand − the sum of the assigned
     // lot balances: product that moved without being tied to a lot. Link to
@@ -23942,6 +23953,46 @@ async function setItemHalal(id,status){
   }
 }
 window.setItemHalal=setItemHalal;
+// ---- Lot hold / release (Dec 2026, admin only) --------------------------
+// A held lot can't be shipped or assigned to any movement until an admin
+// releases it. heldLots: { itemId: { LOT#UPPER: {lot,by,at} } }.
+function _heldLotMap(itemId){ var m=heldLots[itemId]; return (m && typeof m==='object' && !Array.isArray(m))?m:null; }
+function _isLotHeld(itemId,lot){
+  if(itemId==null || lot==null) return false;
+  var m=_heldLotMap(itemId); if(!m) return false;
+  var k=String(lot).trim().toUpperCase();
+  return !!(k && m[k]);
+}
+// Same, but resolve the item from a product name (used by the order-line pickers).
+function _isLotHeldByName(productName,lot){
+  var it=_itemByProductName(productName); return it?_isLotHeld(it.id,lot):false;
+}
+function _heldLotBadgeHtml(){
+  return '<span title="On hold — can’t be shipped or assigned until released" style="display:inline-flex;align-items:center;margin-left:8px;padding:1px 7px;border-radius:6px;font-size:10px;font-weight:700;letter-spacing:.02em;background:#fef3c7;color:#92540b;border:1px solid #f2d388;white-space:nowrap">🔒 ON HOLD</span>';
+}
+// Hold / release a lot — ADMIN ONLY. Optimistic, reverts on failure.
+async function toggleLotHold(itemId,lot){
+  if(!(currentUser && currentUser.role==='admin')){ notify('Only an admin can hold or release a lot.'); return; }
+  if(itemId==null || lot==null || String(lot)==='__unknown__' || !String(lot).trim()) return;
+  var held=!_isLotHeld(itemId,lot);
+  var K=String(lot).trim().toUpperCase();
+  var prev=heldLots[itemId]?Object.assign({},heldLots[itemId]):null;
+  heldLots[itemId]=Object.assign({},heldLots[itemId]||{});
+  if(held) heldLots[itemId][K]={lot:lot,by:(currentUser&&(currentUser.name||currentUser.email))||'',at:new Date().toISOString()};
+  else delete heldLots[itemId][K];
+  if(!Object.keys(heldLots[itemId]).length) delete heldLots[itemId];
+  try{ if(typeof renderItemsTable==='function' && document.getElementById('itemsTableWrap')) renderItemsTable(); }catch(e){}
+  try{
+    var res=await fetch('/api/items/'+encodeURIComponent(itemId)+'/lot-hold',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({lot:lot,held:held})});
+    if(!res.ok) throw new Error('HTTP '+res.status);
+    notify(held?('Lot '+lot+' is now ON HOLD — it can’t be shipped or assigned until released.'):('Lot '+lot+' released — it can be shipped again.'));
+  }catch(e){
+    if(prev) heldLots[itemId]=prev; else delete heldLots[itemId];
+    try{ if(typeof renderItemsTable==='function' && document.getElementById('itemsTableWrap')) renderItemsTable(); }catch(_){}
+    notify('Could not update hold status — check your connection and try again.');
+  }
+}
+window.toggleLotHold=toggleLotHold;
 // Resolve an order line's product name to its item, so order rows can show the
 // halal badge. Matches full name first, then the last segment after ':'.
 var _itemByNameCache={len:-1,map:null};
@@ -24097,6 +24148,8 @@ function _lotAssignError(t, lot){
   var v=String(lot||'').trim();
   if(!v || v.toLowerCase()==='unassigned') return '';
   if(!t || _txnSigned(t)>0) return ''; // incoming = receiving; type the new lot freely
+  // A held lot can't be shipped out until an admin releases it.
+  if(_isLotHeld(t.itemId, v)) return 'Lot '+v+' is ON HOLD and can’t be shipped or assigned. An admin must release it first.';
   var m=_receivedLotsIndex()[t.itemId];
   // No received lots on record for this product yet — nothing to check against.
   if(!m || !Object.keys(m).length) return '';
@@ -24133,6 +24186,8 @@ function _lotSuggestionsTxn(t){
     .filter(function(k){
       var recAt=m[k]?m[k].at:null;
       if(ship && recAt && recAt>ship) return false;            // not received yet
+      var lotName=(m[k]&&m[k].lot)||(bal[k]&&bal[k].lot)||k;
+      if(_isLotHeld(t&&t.itemId, lotName) && k!==cur) return false; // on hold — can't ship
       var q=bal[k]?bal[k].qty:0;
       return q>0.0005 || k===cur;                               // in stock, or already on this line
     })
@@ -24156,7 +24211,7 @@ function _orderLotInfo(productName){
   if(it){
     try{
       _lotNetBreakdown(it).rows.forEach(function(r){
-        if((Number(r.net)||0)>0.0005){ var v=String(r.lot||'').trim(); var K=v.toUpperCase(); if(v&&!allow[K]){ allow[K]=1; opts.push({v:v,net:r.net}); } }
+        if((Number(r.net)||0)>0.0005){ var v=String(r.lot||'').trim(); var K=v.toUpperCase(); if(v&&!allow[K]&&!_isLotHeld(it.id,v)){ allow[K]=1; opts.push({v:v,net:r.net}); } }
       });
     }catch(e){}
   }
@@ -24188,6 +24243,10 @@ function _validateOrderLot(inp){
   try{
     var v=String(inp.value||'').trim(); if(!v) return;
     var pn=_ordLineProductOf(inp);
+    if(_isLotHeldByName(pn, v)){
+      notify('Lot '+v+' is ON HOLD and can’t be shipped. An admin must release it first.',{kind:'error'});
+      inp.value=''; _fillOrderLotList(inp, pn); try{ inp.focus(); }catch(e){} return;
+    }
     if(!_validateOrderLotValue(v, pn)){
       notify('"'+v+'" isn\'t an in-stock lot for '+(pn||'this product')+'. Pick an available lot # or "Unknown".',{kind:'error'});
       inp.value=''; _fillOrderLotList(inp, pn); try{ inp.focus(); }catch(e){}

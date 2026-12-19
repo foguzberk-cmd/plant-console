@@ -23736,6 +23736,9 @@ function _lotsProdHtml(data,q,canEdit){
   Object.keys(data.byItem).forEach(function(id){
     var rec=data.byItem[id], it=rec.it; if(!it) return;
     var rows=rec.order.map(function(K){ var r=rec.lots[K]; var oh=Math.round((Number(r.onhand)||0)*1000)/1000; var adj=Math.round((oh-((r.recv||0)-(r.ship||0)))*1000)/1000; return {lot:r.lot,recv:(r.recv||0),ship:(r.ship||0),adj:adj,net:oh}; });
+    // Sort lots by lot # low → high (numeric-aware, so 26342 < 26350 and plain
+    // numbers beat text).
+    rows.sort(function(a,b){ return String(a.lot).localeCompare(String(b.lot),undefined,{numeric:true,sensitivity:'base'}); });
     var lotsTotal=Math.round(rows.reduce(function(a,r){return a+r.net;},0)*1000)/1000;
     var unknown=Math.round((rec.qb-lotsTotal)*1000)/1000;
     var nameHit=it.name.toLowerCase().indexOf(q)>=0;

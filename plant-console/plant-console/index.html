@@ -16417,14 +16417,6 @@ function renderItemsView(){
           <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 4v6h-6"/><path d="M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
           Sync now (items + transactions)
         </button>
-        <button class="btn" onclick="recalcQuantities()" title="Rebuild per-location quantities from transaction history">
-          <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v5h5"/><path d="M3.05 13A9 9 0 1 0 6 5.3L3 8"/></svg>
-          Recalculate
-        </button>
-        <button class="btn" onclick="findOrphanedItems()" title="Checks every item against what the CURRENTLY connected QuickBooks company actually has — finds leftovers from a wrong/old QuickBooks connection that were never really deleted from here">
-          <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
-          Find orphaned items
-        </button>
       </div>
     </div>
     <div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:18px;align-items:center">
@@ -24019,7 +24011,8 @@ function _txnLotCellHtml(t){
   return '<div onclick="event.stopPropagation()" style="display:inline-flex;align-items:center;gap:6px;margin-left:10px;flex-wrap:wrap">'
     +(e&&(e.lots.length>1||e.source==='order')?chips:'')
     +(!e||e.unassigned||(e.source==='txn'&&e.lots.length===1)?'<span class="lot-combo" style="position:relative;display:inline-flex;align-items:center">'
-      +'<input type="text" data-txnlot="'+esc(t.id)+'" value="'+esc(cur)+'" aria-label="Lot # for this line" autocomplete="off" placeholder="Type or pick…" title="'+(cur?'Saved on the server':'Type a lot #, or click to pick a saved lot or Unassigned')+'"'
+      +'<input type="text" name="fakeuser-nofill" autocomplete="username" tabindex="-1" aria-hidden="true" class="nofill-decoy"/><input type="password" name="fakepass-nofill" autocomplete="new-password" tabindex="-1" aria-hidden="true" class="nofill-decoy"/>'
+      +'<input type="text" data-txnlot="'+esc(t.id)+'" value="'+esc(cur)+'" aria-label="Lot # for this line" autocomplete="off" name="pc-nofill-lot" data-1p-ignore data-lpignore="true" data-form-type="other" readonly onfocus="this.removeAttribute(\'readonly\')" placeholder="Type or pick…" title="'+(cur?'Saved on the server':'Type a lot #, or click to pick a saved lot or Unassigned')+'"'
         +' onclick="event.stopPropagation();openTxnLotMenu(this,\''+esc(t.id)+'\',true)" oninput="filterTxnLotMenu(this.value)" onkeydown="if(event.key===\'Enter\'){ this.blur(); }"'
         +' onchange="saveTxnLot(\''+esc(t.id)+'\',this.value,this)"'
         +' style="width:130px;padding:3px 24px 3px 7px;border:1.5px solid '+(need?'#c4512c':(cur==='Unassigned'?'#9aa0a6':(cur?'#1a7a3c':'var(--line)')))+';border-radius:6px;font-size:12px;font-family:var(--mono);background:'+(cur==='Unassigned'?'#f1f3f4':(cur?'#eaf6ee':'var(--panel)'))+';color:'+(cur==='Unassigned'?'var(--muted)':'var(--ink)')+'">'

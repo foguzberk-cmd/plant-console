@@ -5058,7 +5058,7 @@ function _shippedWeekBodyHtml(weekOrders,wi,q,fmtDayOrd){
         var stopBadge=stopIdx>=0
           ?'<span title="Stop '+(stopIdx+1)+' on the truck route" style="flex-shrink:0;display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 5px;background:var(--cold);color:#fff;border-radius:10px;font-size:11px;font-weight:700;font-family:var(--mono);margin-right:2px">'+(stopIdx+1)+'</span>'
           :'';
-        return '<div style="border-bottom:1px dashed var(--line)">'
+        return '<div id="shipOrderRow-'+esc(o.id)+'" style="border-bottom:1px dashed var(--line)">'
           +'<div style="display:flex;align-items:center;gap:10px;padding:8px 16px 8px 44px;font-size:12.5px">'
             +'<svg onclick="toggleOrdersRow(\''+orderRowId+'\',\''+_jsStrEsc(orderOpenKey)+'\')" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="cursor:pointer;width:11px;height:11px;stroke:var(--muted);flex-shrink:0'+(_ordersRowOpen[orderOpenKey]?';transform:rotate(90deg)':'')+'"><polyline points="9 6 15 12 9 18"/></svg>'
             +stopBadge
@@ -22777,7 +22777,7 @@ function _drvCompute(){
   var by={}, buckets={};
   shipped.forEach(function(o){
     var d=String(o.driver).trim().toUpperCase();
-    var x=by[d]=by[d]||{driver:d,days:{},stops:{},orders:0,value:0,valueMissing:0,lbs:0,lines:0,weighed:0,invSeen:{},dayOrders:{},miles:0,milesDays:0,milesMissing:0,trend:{}};
+    var x=by[d]=by[d]||{driver:d,days:{},stops:{},orders:0,value:0,valueMissing:0,missingOrders:[],lbs:0,lines:0,weighed:0,invSeen:{},dayOrders:{},miles:0,milesDays:0,milesMissing:0,trend:{}};
     x.orders++; x.days[o.date]=1; x.stops[o.date+'|'+(o.customer||'')]=1;
     (x.dayOrders[o.date]=x.dayOrders[o.date]||[]).push(o);
     var b=_drvBucket(o.date); buckets[b]=1; var tr=x.trend[b]=x.trend[b]||{value:0,lbs:0,miles:0,stops:{}};
@@ -22789,7 +22789,7 @@ function _drvCompute(){
     var inv=String(o.invoiceDocNumber||'').trim();
     if(_drv.inv){
       if(inv && _drv.inv[inv]!=null){ if(!x.invSeen[inv]){ x.invSeen[inv]=1; x.value+=_drv.inv[inv]; tr.value+=_drv.inv[inv]; } }
-      else x.valueMissing++;
+      else { x.valueMissing++; x.missingOrders.push(o.id); }
     }
   });
   Object.keys(by).forEach(function(d){
@@ -22881,6 +22881,9 @@ function renderDriverPerformance(){
   var stale=_drv.inv&&_drv.invRange!==data.range.from+'|'+data.range.to;
   var ds=data.drivers.slice().sort(function(a,b){ return (_drvMetric(b,_drv.rank)||0)-(_drvMetric(a,_drv.rank)||0); });
   var tot=ds.reduce(function(t,x){ t.v+=x.value; t.l+=x.lbs; t.m+=x.miles; t.s+=x.nStops; t.o+=x.orders; return t; },{v:0,l:0,m:0,s:0,o:0});
+  // Map each driver → the shipped orders that have no matching QuickBooks
+  // invoice, so the red "N order(s) not invoiced" note can jump straight to them.
+  window._drvMissing={}; ds.forEach(function(x){ if(x.missingOrders&&x.missingOrders.length) window._drvMissing[x.driver]=x.missingOrders.slice(); });
   var medal=['🥇','🥈','🥉'];
   var kpi=function(k,v,sub){ return '<div style="background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px"><div style="font-size:12px;color:var(--muted);font-weight:600">'+k+'</div><div style="font-size:24px;font-weight:700;margin-top:2px">'+v+'</div>'+(sub?'<div style="font-size:11.5px;color:var(--muted)">'+sub+'</div>':'')+'</div>'; };
   body.innerHTML=
@@ -22900,7 +22903,7 @@ function renderDriverPerformance(){
     +_drvTrend(data)
     +'<div style="overflow-x:auto;margin-top:14px"><table class="txn-table" style="width:100%"><thead><tr><th>#</th><th>Driver</th><th style="text-align:right">Days</th><th style="text-align:right">Stops</th><th style="text-align:right">Orders</th><th style="text-align:right">$ delivered</th><th style="text-align:right">Lbs</th><th style="text-align:right">Est. miles</th><th style="text-align:right">$ / mile</th><th style="text-align:right">Lbs / stop</th><th style="text-align:right">Stops / day</th><th style="text-align:right">$ / day</th></tr></thead><tbody>'
       +ds.map(function(x,i){ return '<tr><td>'+(i<3?medal[i]:(i+1))+'</td><td><b>'+esc(x.driver)+'</b></td><td style="text-align:right">'+x.nDays+'</td><td style="text-align:right">'+x.nStops+'</td><td style="text-align:right">'+x.orders+'</td>'
-        +'<td style="text-align:right">'+(_drv.inv?_drvMoney(x.value)+(x.valueMissing?'<div style="font-size:11px;color:#b8460b">'+x.valueMissing+' order(s) not invoiced</div>':''):'—')+'</td>'
+        +'<td style="text-align:right">'+(_drv.inv?_drvMoney(x.value)+(x.valueMissing?'<div onclick="event.stopPropagation();drvGoToNotInvoiced(\''+_jsStrEsc(x.driver)+'\')" title="Go to the not-invoiced order'+(x.valueMissing!==1?'s':'')+'" style="font-size:11px;color:#b8460b;cursor:pointer;text-decoration:underline;font-weight:600">'+x.valueMissing+' order(s) not invoiced →</div>':''):'—')+'</td>'
         +'<td style="text-align:right">'+_drvNum(x.lbs)+'<div style="font-size:11px;color:'+(x.weighedPct<90?'#b8460b':'var(--muted)')+'">'+x.weighedPct+'% of lines weighed</div></td>'
         +'<td style="text-align:right">'+(x.milesDays?_drvNum(x.miles):'—')+(x.milesMissing?'<div style="font-size:11px;color:#b8460b">'+x.milesMissing+' day(s) without miles</div>':'')+'</td>'
         +'<td style="text-align:right">'+_drvFmt('perMile',x.perMile)+'</td><td style="text-align:right">'+_drvNum(x.lbsPerStop)+'</td><td style="text-align:right">'+_drvNum(x.stopsPerDay,1)+'</td><td style="text-align:right">'+_drvFmt('valuePerDay',x.valuePerDay)+'</td></tr>'; }).join('')
@@ -22924,6 +22927,42 @@ function drvSettingChanged(){
   renderDriverPerformance();
 }
 window.drvSettingChanged=drvSettingChanged;
+// Click "N order(s) not invoiced" on the leaderboard → jump to those shipped
+// orders on the Orders tab, expanding the week/day/driver groups that hold them
+// and flashing each row.
+function drvGoToNotInvoiced(driverKey){
+  var ids=(window._drvMissing&&window._drvMissing[driverKey])||[];
+  if(!ids.length){ notify('No not-invoiced orders to open for '+driverKey+'.'); return; }
+  var byId={}; (orders||[]).forEach(function(o){ byId[o.id]=o; });
+  var targets=ids.map(function(id){ return byId[id]; }).filter(Boolean);
+  if(!targets.length){ notify('Those orders are no longer available.'); return; }
+  // Open every collapsible group that contains a target so its row renders.
+  targets.forEach(function(o){
+    try{ var wk=(typeof _weekMondayOf==='function')?_weekMondayOf(o.date):null; if(wk) _ordersRowOpen['shipweek:'+wk]=true; }catch(e){}
+    _ordersRowOpen['shipday:'+o.date]=true;
+    try{ _ordersRowOpen['shipdrv:'+o.date+'|'+_driverGroupKey(o.driver)]=true; }catch(e){}
+    _ordersRowOpen['shiporder:'+o.id]=true; // expand the order detail too
+  });
+  // Clear any search so nothing filters the target rows out.
+  _ordersSearchQuery=''; var sb=document.getElementById('ordersSearch'); if(sb) sb.value='';
+  select('orders');
+  setTimeout(function(){
+    try{ var se=document.getElementById('ordersShippedSummary'); if(se&&se.scrollIntoView) se.scrollIntoView({behavior:'smooth',block:'start'}); }catch(e){}
+    var first=null;
+    targets.forEach(function(o){
+      var row=document.getElementById('shipOrderRow-'+o.id);
+      if(!row) return; if(!first) first=row;
+      try{
+        row.style.transition='background-color 1.6s ease';
+        row.style.backgroundColor='#fff3cd';
+        setTimeout(function(){ row.style.backgroundColor=''; }, 2800);
+      }catch(e){}
+    });
+    if(first){ try{ first.scrollIntoView({behavior:'smooth',block:'center'}); }catch(e){} }
+    else notify('Opened the Orders tab — the not-invoiced order'+(targets.length!==1?'s are':' is')+' under Shipped Orders.');
+  }, 260);
+}
+window.drvGoToNotInvoiced=drvGoToNotInvoiced;
 
 /* ===== QuickBooks invoices with no order → assign a driver (Nov 2026) =====
    When something is invoiced in QuickBooks without an order in Plant
@@ -24187,15 +24226,14 @@ function _lotSuggestionsTxn(t){
       var recAt=m[k]?m[k].at:null;
       if(ship && recAt && recAt>ship) return false;            // not received yet
       var lotName=(m[k]&&m[k].lot)||(bal[k]&&bal[k].lot)||k;
-      if(_isLotHeld(t&&t.itemId, lotName) && k!==cur) return false; // on hold — can't ship
       var q=bal[k]?bal[k].qty:0;
-      return q>0.0005 || k===cur;                               // in stock, or already on this line
+      return q>0.0005 || k===cur || _isLotHeld(t&&t.itemId, lotName); // in stock, already on this line, or on hold (shown as ON HOLD)
     })
     .sort(function(a,b){ var ra=m[a]?m[a].at:'', rb=m[b]?m[b].at:''; return String(rb).localeCompare(String(ra)) || String((m[b]||bal[b]||{}).lot||'').localeCompare(String((m[a]||bal[a]||{}).lot||''),undefined,{numeric:true}); })
     .forEach(function(k){
       var lotName=(m[k]&&m[k].lot)||(bal[k]&&bal[k].lot)||k;
       var q=bal[k]?bal[k].qty:0;
-      list.push({v:lotName,label:'This product · '+fmtNum2(Math.max(0,q))+' lbs left'});
+      list.push({v:lotName,label:'This product · '+fmtNum2(Math.max(0,q))+' lbs left',held:_isLotHeld(t&&t.itemId, lotName)});
     });
   return list;
 }
@@ -24207,13 +24245,21 @@ function _lotSuggestionsTxn(t){
 // can't be entered here.
 function _orderLotInfo(productName){
   var it=(typeof _itemByNameFast==='function')?_itemByNameFast(productName):null;
-  var opts=[], allow={'UNKNOWN':1};
+  var opts=[], allow={'UNKNOWN':1}, seen={}, netByK={};
   if(it){
     try{
       _lotNetBreakdown(it).rows.forEach(function(r){
-        if((Number(r.net)||0)>0.0005){ var v=String(r.lot||'').trim(); var K=v.toUpperCase(); if(v&&!allow[K]&&!_isLotHeld(it.id,v)){ allow[K]=1; opts.push({v:v,net:r.net}); } }
+        var v=String(r.lot||'').trim(); if(!v) return; var K=v.toUpperCase();
+        netByK[K]={v:v,net:Number(r.net)||0};
+        // Held lots stay in the list (shown as ON HOLD) but out of `allow`, so
+        // they're visible yet can't be picked or typed.
+        if((Number(r.net)||0)>0.0005 && !seen[K]){ seen[K]=1; var held=_isLotHeld(it.id,v); if(!held) allow[K]=1; opts.push({v:v,net:r.net,held:held}); }
       });
     }catch(e){}
+    // Always surface HELD lots too — even ones with no free stock left — so staff
+    // can see the lot exists and is on hold. Never selectable (not in `allow`).
+    var hm=_heldLotMap(it.id);
+    if(hm){ Object.keys(hm).forEach(function(K){ if(seen[K]) return; seen[K]=1; var rec=hm[K]||{}; var v=rec.lot||(netByK[K]&&netByK[K].v)||K; var net=netByK[K]?netByK[K].net:0; opts.push({v:v,net:net,held:true}); }); }
   }
   opts.sort(function(a,b){ return String(b.v).localeCompare(String(a.v),undefined,{numeric:true}); });
   return {opts:opts, allow:allow};
@@ -24228,7 +24274,7 @@ function _fillOrderLotList(inp, productName){
     var dl=document.getElementById('ordLotList'); if(!dl) return;
     if(productName==null) productName=_ordLineProductOf(inp);
     var info=_orderLotInfo(productName);
-    var html=info.opts.map(function(o){ return '<option value="'+esc(o.v)+'">'+esc(fmtNum2(o.net))+' lbs in stock</option>'; }).join('');
+    var html=info.opts.map(function(o){ return '<option value="'+esc(o.v)+'">'+(o.held?'🔒 ON HOLD — not available':esc(fmtNum2(o.net))+' lbs in stock')+'</option>'; }).join('');
     html+='<option value="Unknown">lot not known</option>';
     dl.innerHTML=html;
     if(inp) inp.dataset.lotAllow=Object.keys(info.allow).join('|');
@@ -24273,8 +24319,10 @@ function openOrderLotMenu(inp){
   m.onmousedown=function(e){ e.preventDefault(); };
   m.onclick=function(e){ e.stopPropagation(); };
   var opt=function(v,note,extra){ return '<button type="button" role="option" data-v="'+esc(v)+'" style="display:flex;justify-content:space-between;align-items:center;gap:12px;width:100%;text-align:left;border:0;'+(extra||'')+'background:none;padding:10px 12px;cursor:pointer;font:600 13px var(--sans);color:var(--ink)"><span style="font-family:var(--mono)">'+esc(v)+'</span><span style="font-size:11.5px;color:var(--muted)">'+esc(note||'')+'</span></button>'; };
+  // Held lots are shown but NOT selectable (no data-v, so the click loop skips them).
+  var optHeld=function(v,net){ return '<div role="option" aria-disabled="true" title="On hold — can’t be shipped until an admin releases it" style="display:flex;justify-content:space-between;align-items:center;gap:12px;width:100%;padding:10px 12px;font:600 13px var(--sans);color:var(--muted);cursor:not-allowed;opacity:.75"><span style="font-family:var(--mono)"><span style="text-decoration:line-through">'+esc(v)+'</span></span><span style="font-size:11px;color:#92540b;font-weight:700;white-space:nowrap">🔒 ON HOLD · '+esc(fmtNum2(net))+' lbs</span></div>'; };
   var html='';
-  info.opts.forEach(function(o){ html+=opt(o.v, fmtNum2(o.net)+' lbs in stock'); });
+  info.opts.forEach(function(o){ html+=o.held?optHeld(o.v,o.net):opt(o.v, fmtNum2(o.net)+' lbs in stock'); });
   if(!info.opts.length) html+='<div style="padding:10px 12px;color:var(--muted);font-size:12.5px">No lots in stock for this product</div>';
   html+=opt('Unknown','lot not known','border-top:1px solid var(--line);');
   if(String(inp.value||'').trim()) html+='<button type="button" data-v="" style="display:block;width:100%;text-align:left;border:0;border-top:1px solid var(--line);background:none;padding:9px 12px;cursor:pointer;font:600 12.5px var(--sans);color:#b8460b">✕ Clear lot</button>';
@@ -24399,9 +24447,12 @@ function filterTxnLotMenu(q){
   q=String(q||'').trim().toLowerCase();
   var f=m._opts.filter(function(o){ return !q || String(o.v).toLowerCase().indexOf(q)>=0; });
   var sec=function(title,list){ if(!list.length) return ''; return (title?'<div style="padding:6px 10px 2px;font-size:10.5px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.05em">'+esc(title)+'</div>':'')
-    +list.map(function(o){ return '<button type="button" role="option" data-v="'+esc(o.v)+'" style="display:flex;justify-content:space-between;gap:8px;width:100%;text-align:left;border:0;background:none;padding:7px 10px;cursor:pointer;font:500 13px var(--sans);color:var(--ink)"><span style="font-family:var(--mono)">'+esc(o.v)+'</span><span style="font-size:11.5px;color:var(--muted)">'+esc(o.note||'')+'</span></button>'; }).join(''); };
+    +list.map(function(o){
+        // Held lots are shown but NOT selectable (no data-v, so the click loop skips them).
+        if(o.held) return '<div role="option" aria-disabled="true" title="On hold — can’t be shipped until an admin releases it" style="display:flex;justify-content:space-between;align-items:center;gap:8px;width:100%;padding:7px 10px;cursor:not-allowed;font:500 13px var(--sans);color:var(--muted);opacity:.75"><span style="font-family:var(--mono);text-decoration:line-through">'+esc(o.v)+'</span><span style="font-size:11px;color:#92540b;font-weight:700;white-space:nowrap">🔒 ON HOLD</span></div>';
+        return '<button type="button" role="option" data-v="'+esc(o.v)+'" style="display:flex;justify-content:space-between;gap:8px;width:100%;text-align:left;border:0;background:none;padding:7px 10px;cursor:pointer;font:500 13px var(--sans);color:var(--ink)"><span style="font-family:var(--mono)">'+esc(o.v)+'</span><span style="font-size:11.5px;color:var(--muted)">'+esc(o.note||'')+'</span></button>'; }).join(''); };
   var un=f.filter(function(o){ return o.v==='Unassigned'; }).map(function(o){ return {v:o.v,note:'no lot for this line'}; });
-  var mine=f.filter(function(o){ return /This product/.test(o.label); }).map(function(o){ return {v:o.v,note:(o.label.split('·')[1]||'').trim()}; });
+  var mine=f.filter(function(o){ return /This product/.test(o.label); }).map(function(o){ return {v:o.v,note:(o.label.split('·')[1]||'').trim(),held:o.held}; });
   var other=f.filter(function(o){ return /Other product/.test(o.label); }).map(function(o){ return {v:o.v,note:''}; });
   var typed=String(m._inp.value||'').trim();
   var isNew=typed && !m._opts.some(function(o){ return String(o.v).toLowerCase()===typed.toLowerCase(); });

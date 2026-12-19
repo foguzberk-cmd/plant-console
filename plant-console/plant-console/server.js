@@ -4290,6 +4290,7 @@ self.addEventListener('notificationclick',function(e){
       deletedDrivers: data.deletedDrivers,
       itemLots: data.itemLots || {},
       itemHalal: data.itemHalal || {},
+      heldLots: data.heldLots || {},
       txnLots: data.txnLots || {},
       ignoredDeliveryInvoices: data.ignoredDeliveryInvoices || {},
       itemFilterPrefs: data.itemFilterPrefs
@@ -4378,6 +4379,29 @@ self.addEventListener('notificationclick',function(e){
   // Halal status per item (Dec 2026): 'halal' or 'not' are stored; anything
   // else (the default) means "unknown". Kept in shared data keyed by item id —
   // the same stable id lots use — so it survives QuickBooks re-syncs.
+  // Hold / release a lot (Dec 2026, admin only): a held lot's product can't be
+  // shipped or assigned to a movement until an admin releases it. Stored in
+  // shared data keyed by item id -> { LOT#(upper): {lot, by, at} }.
+  if (url.startsWith('/api/items/') && url.endsWith('/lot-hold') && req.method === 'POST') {
+    const session = requireAdmin(req, res); if (!session) return; // admin only
+    const itemId = decodeURIComponent(url.slice('/api/items/'.length, -'/lot-hold'.length));
+    try {
+      const body = JSON.parse((await readRequestBody(req)) || '{}');
+      const lot = String(body.lot || '').trim(); const LOT = lot.toUpperCase();
+      const held = !!body.held;
+      if (!lot) { res.writeHead(400, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'Missing lot.' })); return; }
+      await updateSharedData(async (current) => {
+        const all = Object.assign({}, current.heldLots || {});
+        const m = Object.assign({}, all[itemId] || {});
+        if (held) m[LOT] = { lot: lot, by: session.name || session.email || '', at: new Date().toISOString() };
+        else delete m[LOT];
+        if (Object.keys(m).length) all[itemId] = m; else delete all[itemId];
+        return { data: Object.assign({}, current, { heldLots: all }) };
+      });
+      res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ success: true, held: held }));
+    } catch (e) { res.writeHead(500, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: e.message })); }
+    return;
+  }
   if (url.startsWith('/api/items/') && url.endsWith('/halal') && req.method === 'POST') {
     const session = requireAdmin(req, res); if (!session) return; // admin only
     const itemId = decodeURIComponent(url.slice('/api/items/'.length, -'/halal'.length));

@@ -5495,6 +5495,17 @@ function _orderLineEnterAddsRow(qtyInput){
   if(newProductInput) newProductInput.focus();
 }
 window._orderLineEnterAddsRow=_orderLineEnterAddsRow;
+// Ctrl+Enter (or ⌘+Enter) from ANY field in an order line adds another product
+// line and jumps to it — works on both the New Order form and the edit-in-place
+// form. Capture phase + stopPropagation so it fires before (and instead of) each
+// field's own key handling, and never double-adds with the Qty/Unit plain-Enter.
+document.addEventListener('keydown', function(e){
+  if(!((e.ctrlKey||e.metaKey) && (e.key==='Enter'||e.keyCode===13))) return;
+  var line=e.target && e.target.closest && e.target.closest('.ord-line');
+  if(!line || !line.closest('.ord-lines-container')) return;
+  e.preventDefault(); e.stopPropagation();
+  _orderLineEnterAddsRow(line);
+}, true);
 // The first line's row holds the order-level Date/Customer/Driver fields —
 // if that specific row gets removed, those fields need to move to whatever
 // line becomes first instead of disappearing. Simplest safe approach:

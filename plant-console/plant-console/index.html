@@ -24343,7 +24343,49 @@ async function _postTxnLots(txnId,lots){
   if(j.entry) txnLots[txnId]=j.entry; else delete txnLots[txnId];
   _bumpTxnLots();
   _lotCache.key='';
+  // (Dec 2026) A lot assigned to an invoice line on the Item/Transactions tab
+  // should flow back to the matching order line that still shows "Unknown".
+  try{ _applyTxnLotToOrders(txnId, lots); }catch(e){}
 }
+// Push a just-assigned invoice-line lot onto the matching order line when that
+// order line's Lot # is still blank/Unknown. Orders link to invoice lines by
+// invoice number + plain product name. Only fills Unknowns; never overwrites a
+// lot already on the order — instead it warns about the conflict.
+function _applyTxnLotToOrders(txnId, lots){
+  var t=transactions.find(function(x){ return x.id===txnId; }); if(!t) return;
+  var inv=_normInvNum(t.num); if(!inv) return;
+  var it=_txnItem(t); var prod=_plainProductName(it&&it.name?it.name:''); if(!prod) return;
+  var assigned=(lots||[]).map(function(l){ return String(l&&l.lot||'').trim(); }).filter(Boolean);
+  if(!assigned.length) return;                      // cleared — nothing to push
+  var uniq=[]; assigned.forEach(function(L){ if(uniq.indexOf(L.toUpperCase())<0) uniq.push(L.toUpperCase()); });
+  var single=(uniq.length===1)?assigned[0]:null;    // one lot for the whole line
+  var toSave=[], conflicts=[], appliedCount=0;
+  (orders||[]).forEach(function(o){
+    if(_normInvNum(o.invoiceDocNumber)!==inv) return;
+    var lines=_orderLinesOf(o); var dirty=false;
+    var newLines=lines.map(function(l){
+      if(_plainProductName(l.product)!==prod) return l;
+      var cur=String(l.lot||'').trim(); var unknown=(!cur || cur.toUpperCase()==='UNKNOWN');
+      if(single){
+        if(unknown){ dirty=true; appliedCount++; return Object.assign({},l,{lot:single}); }
+        if(cur.toUpperCase()!==single.toUpperCase()) conflicts.push((o.customer||'Order')+' (Inv #'+(o.invoiceDocNumber||'?')+'): order has Lot '+cur+', invoice was assigned Lot '+single);
+        return l;
+      }
+      // Invoice split across several lots — one order line can't hold them all.
+      if(unknown || uniq.indexOf(cur.toUpperCase())<0) conflicts.push((o.customer||'Order')+' (Inv #'+(o.invoiceDocNumber||'?')+'): invoice split across lots '+assigned.join(', ')+' — set the order Lot # by hand');
+      return l;
+    });
+    if(dirty) toSave.push(Object.assign({},o,{lines:newLines}));
+  });
+  if(toSave.length){
+    Promise.all(toSave.map(function(o){ var p=saveOrder(o); return (p&&p.catch)?p.catch(function(){}):p; })).then(function(){
+      try{ if(currentSectionId==='orders'){ _renderShippedOrdersSummary(); _renderOrdersWeekSummary(); } }catch(e){}
+    });
+  }
+  if(appliedCount) notify('Lot '+single+' applied to '+appliedCount+' order line'+(appliedCount!==1?'s':'')+' that showed Unknown.',{kind:'success'});
+  if(conflicts.length) notify('⚠ Lot conflict — order not changed:\n'+conflicts.slice(0,4).join('\n')+(conflicts.length>4?'\n…and '+(conflicts.length-4)+' more':''),{kind:'error'});
+}
+window._applyTxnLotToOrders=_applyTxnLotToOrders;
 async function saveTxnLot(txnId,value,inp){
   var v=String(value||'').trim();
   var _e=txnLots[txnId], _now=_e&&_e.unassigned?'Unassigned':(_e&&_e.lots&&_e.lots.length===1?_e.lots[0].lot:'');

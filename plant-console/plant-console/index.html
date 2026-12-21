@@ -4329,6 +4329,7 @@ window.initRailChat=initRailChat;
    customer below, each collapsible. Unlike bills, there's no external
    QuickBooks source for these — they're entered directly here. */
 var _ordersSearchQuery='';
+var ORDERS_SEARCH_RENDER_CAP=120; // max order rows rendered per list while searching (prevents the whole-history render freeze)
 var _ordersEditingId=null; // id of the order currently being edited inline, or null
 // Prints any set of orders as a clean, simple document — used for a whole
 // day, one driver's route within a day, or a single order. Same
@@ -4960,6 +4961,15 @@ function _renderShippedOrdersSummary(){
     el.innerHTML='<div class="txn-empty" style="border-radius:0 0 12px 12px"><p>No shipped orders yet.</p><p>Orders move here automatically once "Match with QuickBooks" finds an invoice for them.</p></div>';
     return;
   }
+  // Searching force-opens every week, so a broad query (one letter matches
+  // thousands) built every match's full day/driver/order body at once and
+  // froze the tab. Cap the matches rendered during a search to the most recent
+  // ones; collapsed weeks already cost nothing, so no cap when not searching.
+  var _shipTotal=shipped.length, _shipCapped=false;
+  if(q && shipped.length>ORDERS_SEARCH_RENDER_CAP){
+    shipped=shipped.slice().sort(function(a,b){ return String(b.date||'').localeCompare(String(a.date||'')); }).slice(0,ORDERS_SEARCH_RENDER_CAP);
+    _shipCapped=true;
+  }
   // Grouped by WEEK first, collapsed by default (same "closed unless
   // searching or explicitly opened" rule as everything else in Orders).
   // CRITICAL for performance: a collapsed week's day/driver/order HTML is
@@ -4983,6 +4993,7 @@ function _renderShippedOrdersSummary(){
     +(isOpen ? _shippedWeekBodyHtml(weekOrders,wi,q,fmtDayOrd) : '');
   });
   html+='</div>';
+  if(_shipCapped) html='<div style="padding:9px 14px;background:#fff8e1;border:1px solid #e0c56b;border-radius:10px;margin-bottom:8px;font-size:12.5px;color:#7a5c12">Showing the '+ORDERS_SEARCH_RENDER_CAP+' most recent of <b>'+_shipTotal+'</b> matches for "'+esc(_ordersSearchQuery)+'". Type more to narrow it down.</div>'+html;
   el.innerHTML=html;
 }
 // Builds the day → driver → order breakdown for ONE already-expanded week.
@@ -6196,6 +6207,16 @@ function _renderOrdersWeekSummary(){
     if([o.customer,o.driver,o.poNumber].some(function(f){ return (f||'').toLowerCase().indexOf(q)>=0; })) return true;
     return lines.some(function(l){ return [l.product,l.description].some(function(f){ return (f||'').toLowerCase().indexOf(q)>=0; }); });
   });
+  // A broad search (even a single letter) matches thousands of orders, and
+  // because searching force-opens every group, every match's full body gets
+  // built at once — that synchronous build is what froze the tab. Cap how many
+  // matches render during a search; show the most recent ones + a "narrow it"
+  // note. No cap when not searching (groups are collapsed then, so it's cheap).
+  var _recvTotal=filtered.length, _recvCapped=false;
+  if(q && filtered.length>ORDERS_SEARCH_RENDER_CAP){
+    filtered=filtered.slice().sort(function(a,b){ return String(b.date||'').localeCompare(String(a.date||'')); }).slice(0,ORDERS_SEARCH_RENDER_CAP);
+    _recvCapped=true;
+  }
   var byDay={};
   filtered.forEach(function(o){
     if(!o.date) return;
@@ -6306,6 +6327,7 @@ function _renderOrdersWeekSummary(){
     +'</div>';
   });
   html+='</div>';
+  if(_recvCapped) html='<div style="padding:9px 14px;background:#fff8e1;border:1px solid #e0c56b;border-radius:10px;margin-bottom:8px;font-size:12.5px;color:#7a5c12">Showing the '+ORDERS_SEARCH_RENDER_CAP+' most recent of <b>'+_recvTotal+'</b> matches for "'+esc(_ordersSearchQuery)+'". Type more to narrow it down.</div>'+html;
   el.innerHTML=html;
   _lastOrdersRenderSig=_ordersDataSig();
 }
@@ -22554,6 +22576,12 @@ async function _assignOrderLotsToInvoice(order, inv){
     pending.push({lot:String(l.lot).trim(), itemId:it?it.id:null, key:_prodKey(l.product), count:_parseQtyNumber(l.finalCount||l.quantity), used:false});
   });
   if(!pending.length) return 0;
+  // These lots come FROM the order already, so the order→Unknown backfill has
+  // nothing to do here — and running it per invoice line during a full Match
+  // (orders × lines × a full-orders scan each) is what froze the page. Suppress
+  // it for the duration; manual lot edits on the Item/Transactions tab still backfill.
+  _lotBackfillSuppress++;
+  try{
   var qbIdToItem={}; for(var k=0;k<items.length;k++){ var itx=items[k]; if(itx&&itx.qbId!=null) qbIdToItem[String(itx.qbId)]=itx; }
   var wrote=0;
   for(var li=0; li<inv.Line.length; li++){
@@ -22579,6 +22607,7 @@ async function _assignOrderLotsToInvoice(order, inv){
     if(cur && Array.isArray(cur.lots) && cur.lots.length===1 && String((cur.lots[0]||{}).lot||'').trim()===pending[pick].lot){ pending[pick].used=true; continue; }
     try{ await _postTxnLots(txnId, [{lot:pending[pick].lot, qty:(qty||pending[pick].count||0)}]); wrote++; pending[pick].used=true; }catch(e){}
   }
+  } finally { _lotBackfillSuppress--; }
   if(wrote){ try{ _lotCache.key=''; }catch(e){} }
   return wrote;
 }
@@ -24354,7 +24383,9 @@ async function _postTxnLots(txnId,lots){
 // order line's Lot # is still blank/Unknown. Orders link to invoice lines by
 // invoice number + plain product name. Only fills Unknowns; never overwrites a
 // lot already on the order — instead it warns about the conflict.
+var _lotBackfillSuppress=0; // >0 during bulk Match auto-assign — skip per-line backfill
 function _applyTxnLotToOrders(txnId, lots){
+  if(_lotBackfillSuppress>0) return; // bulk path: lots already came from the orders
   var t=transactions.find(function(x){ return x.id===txnId; }); if(!t) return;
   var inv=_normInvNum(t.num); if(!inv) return;
   var it=_txnItem(t); var prod=_plainProductName(it&&it.name?it.name:''); if(!prod) return;

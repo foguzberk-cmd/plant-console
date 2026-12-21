@@ -4674,7 +4674,7 @@ function renderOrdersPage(){
     +'<datalist id="ordLotList">'+(typeof _allSavedLots==='function'?_allSavedLots():[]).map(function(x){ return '<option value="'+esc(x)+'">'; }).join('')+'</datalist>'
     +'<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:14px">'
       +(hasPerm('createOrders')?'<button class="btn btn-primary btn-sm" onclick="showNewOrderChooser()">+ New Order</button>':'')
-      +(hasPerm('editOrders')?'<button id="matchQbBtn" class="btn btn-sm" onclick="matchOrdersWithQuickBooks()" title="Checks each not-yet-shipped order for a matching QuickBooks Invoice (same customer, invoiced on or after the order date) and moves it to Shipped Orders. Also rescans for any 0-count line that hasn\'t been rescheduled to the next day yet.">Match with QuickBooks</button>':'')
+      +(hasPerm('editOrders')?'<button id="matchQbBtn" class="btn btn-sm" onclick="matchOrdersWithQuickBooks()" title="One button for QuickBooks: moves not-yet-shipped orders to Shipped when their invoice is found, updates any invoice # that was renamed in QuickBooks, lists invoices that have no order (to assign a driver), and rescans for 0-count shortage lines.">Match with QuickBooks</button>':'')
       +'<button class="btn btn-sm" onclick="printProcessingSheet(orders.filter(function(o){return !o.shipped;}).map(function(o){return o.id;}),\'Processing — All Drivers\')" title="Prints every product across all Received Orders (any driver) that\'s checked as needing processing">🏭 Print processing sheet</button>'
       +'<button class="btn btn-sm" onclick="showManageDriversModal()" title="Add, rename, or remove drivers — renaming merges duplicates (e.g. two case variants of the same name) into one">🚚 Manage drivers</button>'
       +'<input type="text" name="fakeuser-nofill" autocomplete="username" tabindex="-1" aria-hidden="true" class="nofill-decoy"/><input type="password" name="fakepass-nofill" autocomplete="new-password" tabindex="-1" aria-hidden="true" class="nofill-decoy"/>'
@@ -4726,7 +4726,6 @@ function _qtyFits(oKeys,iKeys,oQty,iQty,claimedQty){
 }
 async function matchOrdersWithQuickBooks(){
   var toCheck=orders.filter(function(o){ return !o.shipped && o.customer && o.date; });
-  if(!toCheck.length){ notify('Nothing to match — every order is already shipped.'); return; }
   var btn=document.getElementById('matchQbBtn');
   if(btn){ btn.disabled=true; btn.textContent='Fetching invoices…'; }
   // CONFIRMED (Aug 2026): relying only on the existing shared invoice
@@ -4736,12 +4735,13 @@ async function matchOrdersWithQuickBooks(){
   // fresh here, scoped to just the date range these orders actually cover
   // (plus a few days' buffer), guarantees today's invoices are included
   // regardless of what anyone else has or hasn't done elsewhere in the app.
+  // One button does both jobs, so the fetch window must cover BOTH the unshipped
+  // orders being matched AND the "invoices without an order" lookback (_ino.days).
+  var _inoDays=(typeof _ino!=='undefined'&&_ino&&_ino.days)?_ino.days:14;
+  var _inoFromD=new Date(); _inoFromD.setDate(_inoFromD.getDate()-_inoDays-1);
+  var fromDate=_inoFromD.toISOString().slice(0,10);
   var earliestOrderDate=toCheck.reduce(function(min,o){ return (!min||o.date<min)?o.date:min; },null);
-  var fromDate=earliestOrderDate;
-  try{
-    var fd=new Date(earliestOrderDate+'T00:00:00'); fd.setDate(fd.getDate()-3);
-    fromDate=fd.toISOString().slice(0,10);
-  }catch(e){}
+  if(earliestOrderDate){ try{ var fd=new Date(earliestOrderDate+'T00:00:00'); fd.setDate(fd.getDate()-3); var ed=fd.toISOString().slice(0,10); if(ed<fromDate) fromDate=ed; }catch(e){} }
   var freshInvoices=[];
   try{
     var base=window.location.origin;
@@ -4882,50 +4882,13 @@ async function matchOrdersWithQuickBooks(){
     if(btn) btn.textContent='Matching… ('+(i+1)+'/'+toCheck.length+')';
   }
   // ── Renamed invoices (Dec 2026) ──────────────────────────────────────────
-  // A shipped order keeps the invoice # it matched on. If that invoice is later
-  // RENUMBERED in QuickBooks, PC would otherwise be stuck on the old, now-gone
-  // number (and the renamed invoice shows up as "invoiced without an order").
-  // Here: for a shipped order whose stored # is NO LONGER in the fresh fetch,
-  // find the single unclaimed invoice for the same customer with the same
-  // products/quantities and a date on/after the order — that's the renamed
-  // invoice — and update the order's number to it. Ambiguous cases are flagged,
-  // never guessed. Runs BEFORE the lot backfill so lots land on the new number.
-  var renamedInv=[];
+  // An invoice renumbered in QuickBooks after an order matched to it leaves the
+  // order stuck on the old, now-gone number. One shared routine handles it
+  // (matches by customer + date, not product names — see its comment). Runs
+  // BEFORE the lot backfill so lots land on the new number.
   if(btn) btn.textContent='Checking renamed invoices…';
-  try{
-    var _invByNum={}; invoices.forEach(function(iv){ _invByNum[_normInvNum(iv.DocNumber)]=iv; });
-    var _claimedNums={}; orders.forEach(function(o){ if(o&&o.shipped&&o.invoiceDocNumber) _claimedNums[_normInvNum(o.invoiceDocNumber)]=o.id; });
-    var _relinkTaken={};
-    for(var ri=0; ri<orders.length; ri++){
-      var so=orders[ri];
-      if(!so || !so.shipped || !so.invoiceDocNumber || !so.customer || !so.date) continue;
-      if(so.date < fromDate) continue;                 // its invoice wasn't in this fetch window
-      var curN=_normInvNum(so.invoiceDocNumber);
-      if(_invByNum[curN]) continue;                    // the number still exists in QB — no rename
-      var cnl=so.customer.trim().toLowerCase();
-      var _rKeys=_orderProdKeys(so), _rQty=_orderQtyByProd(so);
-      var cands=invoices.filter(function(iv){
-        var nm=((iv.CustomerRef&&iv.CustomerRef.name)||'').trim().toLowerCase();
-        if(!nm) return false;
-        if(!(nm===cnl || nm.indexOf(cnl)>=0 || cnl.indexOf(nm)>=0)) return false;
-        var n=_normInvNum(iv.DocNumber);
-        if(_claimedNums[n] && _claimedNums[n]!==so.id) return false; // owned by another order
-        if(_relinkTaken[n]) return false;                            // already used this pass
-        if(iv.TxnDate && iv.TxnDate < so.date) return false;         // dated before the order
-        var iKeys=_invProdKeys(iv);
-        if(_coverageFrac(_rKeys,iKeys) < 0.8) return false;          // essentially the same lines
-        if(!_qtyFits(_rKeys,iKeys,_rQty,_invQtyByProd(iv),null)) return false;
-        return true;
-      });
-      if(cands.length===1){
-        var newInv=cands[0];
-        var updated=Object.assign({}, so, {invoiceDocNumber:newInv.DocNumber||'', invoiceDate:newInv.TxnDate||so.invoiceDate||'', lines:_orderLinesOf(so)});
-        try{ var sv=await saveOrder(updated); if(sv){ renamedInv.push({cust:so.customer, from:so.invoiceDocNumber, to:newInv.DocNumber}); _relinkTaken[_normInvNum(newInv.DocNumber)]=true; _claimedNums[_normInvNum(newInv.DocNumber)]=so.id; delete _claimedNums[curN]; } }catch(e){}
-      } else if(cands.length>1){
-        diagnostics.push(so.customer+' (old Inv #'+so.invoiceDocNumber+'): '+cands.length+' possible renamed invoices ('+cands.map(function(c){return '#'+(c.DocNumber||'?');}).join(', ')+') — update the invoice # by hand');
-      }
-    }
-  }catch(e){}
+  var renamedInv=[];
+  try{ renamedInv=await _inoReconcileRenamedInvoices({silent:true}); }catch(e){}
   // Backfill: already-shipped orders that carry lots but whose shipment lines
   // never received them (the old display-time match missed). We have the fresh
   // invoices in hand, so write the lots straight onto the right transactions by
@@ -4946,9 +4909,16 @@ async function matchOrdersWithQuickBooks(){
   var rescan={fixed:0,failed:0};
   try{ rescan=await _runShortageRescan(); }catch(e){ console.error('Shortage rescan failed:',e); }
   if(btn){ btn.disabled=false; btn.textContent='Match with QuickBooks'; }
+  _ino.pulledAt=Date.now();
+  try{ renderInoPanel(); }catch(e){}   // refresh the "invoices without an order" box too — one button does both
   _renderShippedOrdersSummary();
   _renderOrdersWeekSummary();
-  var msg='Matched '+matchedCount+' of '+toCheck.length+' unshipped order'+(toCheck.length!==1?'s':'')+' to a QuickBooks invoice ('+invoices.length+' invoice'+(invoices.length!==1?'s':'')+' fetched fresh, dated '+fromDate+' onward).'+(lotsAssigned?' Auto-assigned '+lotsAssigned+' lot #'+(lotsAssigned!==1?'s':'')+' to the matched shipments.':'');
+  var _inoOrphans=0; try{ _inoOrphans=_inoList().length; }catch(e){}
+  var msg=(toCheck.length
+      ? 'Matched '+matchedCount+' of '+toCheck.length+' unshipped order'+(toCheck.length!==1?'s':'')+' to a QuickBooks invoice'
+      : 'Checked QuickBooks — no unshipped orders to match')
+    +' ('+invoices.length+' invoice'+(invoices.length!==1?'s':'')+' fetched fresh, dated '+fromDate+' onward).'+(lotsAssigned?' Auto-assigned '+lotsAssigned+' lot #'+(lotsAssigned!==1?'s':'')+' to the matched shipments.':'')
+    +(_inoOrphans?' '+_inoOrphans+' invoice'+(_inoOrphans!==1?'s':'')+' in QuickBooks without an order — see the box below to assign a driver.':'');
   if(rescan.fixed||rescan.failed){
     msg+='\n\n'+rescan.fixed+' shortage'+(rescan.fixed!==1?'s':'')+' (0 count) rescheduled to the next day.'+(rescan.failed?' '+rescan.failed+' could not be processed — check your connection and try again.':'');
   }
@@ -23226,18 +23196,18 @@ function renderInoPanel(){
   var rows=_inoList();
   var autoDup=_inoAutoDupCount();
   var autoDupNote=autoDup?'<div style="font-size:12px;color:#1a7a3c;margin-top:2px">✓ '+autoDup+' duplicate invoice'+(autoDup!==1?'s':'')+' auto-recognized as already delivered (billed twice in QuickBooks) — hidden, no action needed.</div>':'';
-  var daysSel='<select id="ino-days" onchange="_ino.days=Number(this.value);renderInoPanel()" style="padding:6px 8px;border:1.5px solid var(--line);border-radius:8px;font-size:12.5px;background:var(--bg)">'
+  // One button now does everything — changing the lookback re-runs Match with QuickBooks.
+  var daysSel='<select id="ino-days" onchange="_ino.days=Number(this.value);matchOrdersWithQuickBooks()" style="padding:6px 8px;border:1.5px solid var(--line);border-radius:8px;font-size:12.5px;background:var(--bg)">'
     +[7,14,30].map(function(d){ return '<option value="'+d+'"'+(_ino.days===d?' selected':'')+'>Last '+d+' days</option>'; }).join('')+'</select>';
-  var checkBtn='<button class="btn btn-sm" onclick="inoCheckQuickBooks(this)"'+(_ino.busy?' disabled':'')+'>'+(_ino.busy?'Checking…':'Check QuickBooks')+'</button>';
   if(!_ino.rows){
     el.innerHTML='<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:12.5px;color:var(--muted);padding:8px 12px;border:1px dashed var(--line);border-radius:10px">'
-      +'<span>📄 Invoiced in QuickBooks without an order? Check here to assign the driver.</span>'+daysSel+checkBtn+'</div>';
+      +'<span>📄 Invoiced in QuickBooks without an order? Click <b>Match with QuickBooks</b> above — it assigns shipped orders and lists any invoice that still needs a driver.</span>'+daysSel+'</div>';
     return;
   }
   var when=_ino.pulledAt?new Date(_ino.pulledAt).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'}):'';
   if(!rows.length){
     el.innerHTML='<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:12.5px;color:#1a7a3c;padding:8px 12px;border:1px solid #cfe6d6;background:#f1f9f3;border-radius:10px">'
-      +'<span>✓ Every QuickBooks invoice in the '+daysSel.replace('<select','<select style="display:inline-block"')+' has an order'+(when?' (checked '+esc(when)+')':'')+'.</span>'+checkBtn+'</div>'+autoDupNote;
+      +'<span>✓ Every QuickBooks invoice in the '+daysSel.replace('<select','<select style="display:inline-block"')+' has an order'+(when?' (checked '+esc(when)+')':'')+'.</span></div>'+autoDupNote;
     return;
   }
   var items3=function(i){ var names=(i.Line||[]).filter(function(l){ return l.DetailType==='SalesItemLineDetail'; }).map(function(l){ return (l.SalesItemLineDetail&&l.SalesItemLineDetail.ItemRef&&l.SalesItemLineDetail.ItemRef.name)||''; }).filter(Boolean); return names.slice(0,3).join(', ')+(names.length>3?' +'+(names.length-3)+' more':''); };
@@ -23246,7 +23216,7 @@ function renderInoPanel(){
     +'<div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center">'
       +'<div><div style="font-weight:700">⚠ '+rows.length+' QuickBooks invoice'+(rows.length!==1?'s':'')+' without an order</div>'
       +'<div style="font-size:12.5px;color:var(--muted)">Invoiced in QuickBooks but never entered as an order — assign the driver who delivered, or mark "Not a delivery" (services, fees).'+(when?' Checked '+esc(when)+'.':'')+'</div>'+autoDupNote+'</div>'
-      +'<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">'+daysSel+checkBtn
+      +'<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">'+daysSel
         +'<select id="ino-bulk-driver" style="padding:6px 8px;border:1.5px solid var(--line);border-radius:8px;font-size:12.5px;background:var(--bg)">'+_drvDriverOptions()+'</select>'
         +'<button class="btn btn-sm btn-primary" onclick="inoAssignSelected()" '+(nSel?'':'disabled')+'>Assign '+(nSel?nSel+' ':'')+'selected</button></div>'
     +'</div>'
@@ -23280,8 +23250,9 @@ async function inoCheckQuickBooks(btn){
 // still exists in QB it's untouched (a true duplicate stays a duplicate); if two
 // invoices could be it, it's left for manual fix. Runs after a Check QuickBooks
 // fetch, before the panel renders.
-async function _inoReconcileRenamedInvoices(){
-  var rows=_ino.rows||[]; if(!rows.length) return;
+async function _inoReconcileRenamedInvoices(opts){
+  var silent=!!(opts&&opts.silent);
+  var rows=_ino.rows||[]; if(!rows.length) return [];
   var fetchedNums={}; rows.forEach(function(iv){ var n=_normInvNum(iv.DocNumber); if(n) fetchedNums[n]=true; });
   var haveNums={}; (orders||[]).forEach(function(o){ if(o&&o.shipped){ var n=_normInvNum(o.invoiceDocNumber); if(n) haveNums[n]=o.id; } });
   // Orders whose own invoice # is gone from QuickBooks — candidates for a rename.
@@ -23326,8 +23297,9 @@ async function _inoReconcileRenamedInvoices(){
   }
   if(renamed.length){
     try{ _renderShippedOrdersSummary(); }catch(e){}
-    notify('Updated '+renamed.length+' invoice # that changed in QuickBooks:\n'+renamed.map(function(r){ return '#'+r.from+' → #'+r.to+' ('+r.cust+')'; }).join('\n'),{kind:'success'});
+    if(!silent) notify('Updated '+renamed.length+' invoice # that changed in QuickBooks:\n'+renamed.map(function(r){ return '#'+r.from+' → #'+r.to+' ('+r.cust+')'; }).join('\n'),{kind:'success'});
   }
+  return renamed;
 }
 window.inoCheckQuickBooks=inoCheckQuickBooks;
 function inoSelectAll(on){ _inoList().forEach(function(i){ _inoSel[String(i.DocNumber)]=!!on; }); renderInoPanel(); }

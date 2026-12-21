@@ -23287,27 +23287,40 @@ async function _inoReconcileRenamedInvoices(){
   // Orders whose own invoice # is gone from QuickBooks — candidates for a rename.
   var lost=(orders||[]).filter(function(o){ return o&&o.shipped&&o.customer&&o.date&&o.invoiceDocNumber && !fetchedNums[_normInvNum(o.invoiceDocNumber)]; });
   if(!lost.length) return;
+  // Orphaned fetched invoices (no order owns the number, real $).
+  var orphans=rows.filter(function(iv){ var n=_normInvNum(iv.DocNumber); return n && !haveNums[n] && Number(iv.TotalAmt||0)>0; });
+  if(!orphans.length) return;
+  // Match order ↔ invoice by CUSTOMER + close DATE (NOT product names — the
+  // invoice carries full QuickBooks item names like "BOXED MEATS:BEEF TENDERLOIN
+  // SUKARNE" while the order uses short ones like "TENDERLOIN", so a name/key
+  // compare misses real matches — same reason the duplicate detector avoids it).
+  // Count of product lines is used only to break a tie, since it's name-independent.
+  function invItemLineCount(iv){ var L=(iv&&iv._full&&iv._full.Line)||(iv&&iv.Line)||[]; return L.filter(function(x){ return x&&x.SalesItemLineDetail; }).length; }
+  function custMatch(a,b){ a=(a||'').trim().toLowerCase(); b=(b||'').trim().toLowerCase(); return !!(a&&b&&(a===b||a.indexOf(b)>=0||b.indexOf(a)>=0)); }
+  // How many lost orders could each orphan belong to (same customer + date window)?
+  var invClaimCount={};
+  orphans.forEach(function(iv){
+    var n=_normInvNum(iv.DocNumber), d=String(iv.TxnDate||'').slice(0,10), c=0;
+    lost.forEach(function(so){ if(custMatch(iv.CustomerRef&&iv.CustomerRef.name, so.customer) && (!d || Math.abs(_daysBetween(d, so.date))<=7)) c++; });
+    invClaimCount[n]=c;
+  });
   var renamed=[], taken={};
   for(var li=0; li<lost.length; li++){
-    var so=lost[li];
-    var cnl=so.customer.trim().toLowerCase();
-    var oKeys=_orderProdKeys(so), oQty=_orderQtyByProd(so);
-    var cands=rows.filter(function(iv){
-      var nNew=_normInvNum(iv.DocNumber); if(!nNew) return false;
-      if(haveNums[nNew] || taken[nNew]) return false;                 // already owned/used this pass
-      var nm=((iv.CustomerRef&&iv.CustomerRef.name)||'').trim().toLowerCase();
-      if(!nm || !(nm===cnl || nm.indexOf(cnl)>=0 || cnl.indexOf(nm)>=0)) return false;
+    var so=lost[li]; var oLines=_orderLinesOf(so).length;
+    var base=orphans.filter(function(iv){
+      var n=_normInvNum(iv.DocNumber); if(taken[n]) return false;
+      if(invClaimCount[n]!==1) return false;                          // this invoice could belong to another lost order → ambiguous
+      if(!custMatch(iv.CustomerRef&&iv.CustomerRef.name, so.customer)) return false;
       var d=String(iv.TxnDate||'').slice(0,10);
       if(d && Math.abs(_daysBetween(d, so.date))>7) return false;     // same delivery window
-      var iKeys=_invProdKeys(iv);
-      if(_coverageFrac(oKeys,iKeys) < 0.8) return false;              // essentially the same lines
-      if(!_qtyFits(oKeys,iKeys,oQty,_invQtyByProd(iv),null)) return false;
       return true;
     });
+    var cands=base;
+    if(base.length>1){ var byLines=base.filter(function(iv){ return invItemLineCount(iv)===oLines; }); if(byLines.length===1) cands=byLines; } // break tie on line count
     if(cands.length===1){
       var iv=cands[0];
       var updated=Object.assign({}, so, {invoiceDocNumber:iv.DocNumber||'', invoiceDate:String(iv.TxnDate||'').slice(0,10)||so.invoiceDate||'', lines:_orderLinesOf(so)});
-      try{ var sv=await saveOrder(updated); renamed.push({cust:so.customer, from:so.invoiceDocNumber, to:iv.DocNumber}); taken[_normInvNum(iv.DocNumber)]=true; haveNums[_normInvNum(iv.DocNumber)]=so.id; }catch(e){}
+      try{ await saveOrder(updated); renamed.push({cust:so.customer, from:so.invoiceDocNumber, to:iv.DocNumber}); taken[_normInvNum(iv.DocNumber)]=true; haveNums[_normInvNum(iv.DocNumber)]=so.id; }catch(e){}
     }
     // 0 candidates → genuinely orphaned (not a rename); >1 → ambiguous, leave it.
   }

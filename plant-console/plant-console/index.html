@@ -4881,6 +4881,51 @@ async function matchOrdersWithQuickBooks(){
     }
     if(btn) btn.textContent='Matching… ('+(i+1)+'/'+toCheck.length+')';
   }
+  // ── Renamed invoices (Dec 2026) ──────────────────────────────────────────
+  // A shipped order keeps the invoice # it matched on. If that invoice is later
+  // RENUMBERED in QuickBooks, PC would otherwise be stuck on the old, now-gone
+  // number (and the renamed invoice shows up as "invoiced without an order").
+  // Here: for a shipped order whose stored # is NO LONGER in the fresh fetch,
+  // find the single unclaimed invoice for the same customer with the same
+  // products/quantities and a date on/after the order — that's the renamed
+  // invoice — and update the order's number to it. Ambiguous cases are flagged,
+  // never guessed. Runs BEFORE the lot backfill so lots land on the new number.
+  var renamedInv=[];
+  if(btn) btn.textContent='Checking renamed invoices…';
+  try{
+    var _invByNum={}; invoices.forEach(function(iv){ _invByNum[_normInvNum(iv.DocNumber)]=iv; });
+    var _claimedNums={}; orders.forEach(function(o){ if(o&&o.shipped&&o.invoiceDocNumber) _claimedNums[_normInvNum(o.invoiceDocNumber)]=o.id; });
+    var _relinkTaken={};
+    for(var ri=0; ri<orders.length; ri++){
+      var so=orders[ri];
+      if(!so || !so.shipped || !so.invoiceDocNumber || !so.customer || !so.date) continue;
+      if(so.date < fromDate) continue;                 // its invoice wasn't in this fetch window
+      var curN=_normInvNum(so.invoiceDocNumber);
+      if(_invByNum[curN]) continue;                    // the number still exists in QB — no rename
+      var cnl=so.customer.trim().toLowerCase();
+      var _rKeys=_orderProdKeys(so), _rQty=_orderQtyByProd(so);
+      var cands=invoices.filter(function(iv){
+        var nm=((iv.CustomerRef&&iv.CustomerRef.name)||'').trim().toLowerCase();
+        if(!nm) return false;
+        if(!(nm===cnl || nm.indexOf(cnl)>=0 || cnl.indexOf(nm)>=0)) return false;
+        var n=_normInvNum(iv.DocNumber);
+        if(_claimedNums[n] && _claimedNums[n]!==so.id) return false; // owned by another order
+        if(_relinkTaken[n]) return false;                            // already used this pass
+        if(iv.TxnDate && iv.TxnDate < so.date) return false;         // dated before the order
+        var iKeys=_invProdKeys(iv);
+        if(_coverageFrac(_rKeys,iKeys) < 0.8) return false;          // essentially the same lines
+        if(!_qtyFits(_rKeys,iKeys,_rQty,_invQtyByProd(iv),null)) return false;
+        return true;
+      });
+      if(cands.length===1){
+        var newInv=cands[0];
+        var updated=Object.assign({}, so, {invoiceDocNumber:newInv.DocNumber||'', invoiceDate:newInv.TxnDate||so.invoiceDate||'', lines:_orderLinesOf(so)});
+        try{ var sv=await saveOrder(updated); if(sv){ renamedInv.push({cust:so.customer, from:so.invoiceDocNumber, to:newInv.DocNumber}); _relinkTaken[_normInvNum(newInv.DocNumber)]=true; _claimedNums[_normInvNum(newInv.DocNumber)]=so.id; delete _claimedNums[curN]; } }catch(e){}
+      } else if(cands.length>1){
+        diagnostics.push(so.customer+' (old Inv #'+so.invoiceDocNumber+'): '+cands.length+' possible renamed invoices ('+cands.map(function(c){return '#'+(c.DocNumber||'?');}).join(', ')+') — update the invoice # by hand');
+      }
+    }
+  }catch(e){}
   // Backfill: already-shipped orders that carry lots but whose shipment lines
   // never received them (the old display-time match missed). We have the fresh
   // invoices in hand, so write the lots straight onto the right transactions by
@@ -4906,6 +4951,9 @@ async function matchOrdersWithQuickBooks(){
   var msg='Matched '+matchedCount+' of '+toCheck.length+' unshipped order'+(toCheck.length!==1?'s':'')+' to a QuickBooks invoice ('+invoices.length+' invoice'+(invoices.length!==1?'s':'')+' fetched fresh, dated '+fromDate+' onward).'+(lotsAssigned?' Auto-assigned '+lotsAssigned+' lot #'+(lotsAssigned!==1?'s':'')+' to the matched shipments.':'');
   if(rescan.fixed||rescan.failed){
     msg+='\n\n'+rescan.fixed+' shortage'+(rescan.fixed!==1?'s':'')+' (0 count) rescheduled to the next day.'+(rescan.failed?' '+rescan.failed+' could not be processed — check your connection and try again.':'');
+  }
+  if(renamedInv.length){
+    msg+='\n\nUpdated '+renamedInv.length+' invoice # that changed in QuickBooks:\n'+renamedInv.map(function(r){ return '#'+r.from+' → #'+r.to+' ('+r.cust+')'; }).join('\n');
   }
   if(diagnostics.length){
     msg+='\n\nWhy the rest didn\'t match:\n'+diagnostics.slice(0,10).join('\n')+(diagnostics.length>10?'\n…and '+(diagnostics.length-10)+' more':'');

@@ -23266,8 +23266,55 @@ async function inoCheckQuickBooks(btn){
     var f=new Date(); f.setDate(f.getDate()-_ino.days-1);
     _ino.rows=await _qbFetchPagesParallel('Invoice','&from='+encodeURIComponent(f.toISOString().slice(0,10)),null,3);
     _ino.pulledAt=Date.now();
+    try{ await _inoReconcileRenamedInvoices(); }catch(e){}
   }catch(e){ notify('Could not check QuickBooks: '+e.message,{kind:'error'}); }
   _ino.busy=false; renderInoPanel();
+}
+// (Dec 2026) Detect invoices that were RENUMBERED in QuickBooks after an order
+// matched to them. Works from the ORDER side: a shipped order whose own invoice #
+// is NO LONGER among the invoices QuickBooks just returned had its invoice
+// renumbered. Find the single fetched invoice for the same customer with the same
+// products/quantities and a close date — that's the renamed invoice — and update
+// the order's #. Matching is by customer + line items + date (NOT the dollar
+// total, which can't be read for the now-missing old invoice). If the order's #
+// still exists in QB it's untouched (a true duplicate stays a duplicate); if two
+// invoices could be it, it's left for manual fix. Runs after a Check QuickBooks
+// fetch, before the panel renders.
+async function _inoReconcileRenamedInvoices(){
+  var rows=_ino.rows||[]; if(!rows.length) return;
+  var fetchedNums={}; rows.forEach(function(iv){ var n=_normInvNum(iv.DocNumber); if(n) fetchedNums[n]=true; });
+  var haveNums={}; (orders||[]).forEach(function(o){ if(o&&o.shipped){ var n=_normInvNum(o.invoiceDocNumber); if(n) haveNums[n]=o.id; } });
+  // Orders whose own invoice # is gone from QuickBooks — candidates for a rename.
+  var lost=(orders||[]).filter(function(o){ return o&&o.shipped&&o.customer&&o.date&&o.invoiceDocNumber && !fetchedNums[_normInvNum(o.invoiceDocNumber)]; });
+  if(!lost.length) return;
+  var renamed=[], taken={};
+  for(var li=0; li<lost.length; li++){
+    var so=lost[li];
+    var cnl=so.customer.trim().toLowerCase();
+    var oKeys=_orderProdKeys(so), oQty=_orderQtyByProd(so);
+    var cands=rows.filter(function(iv){
+      var nNew=_normInvNum(iv.DocNumber); if(!nNew) return false;
+      if(haveNums[nNew] || taken[nNew]) return false;                 // already owned/used this pass
+      var nm=((iv.CustomerRef&&iv.CustomerRef.name)||'').trim().toLowerCase();
+      if(!nm || !(nm===cnl || nm.indexOf(cnl)>=0 || cnl.indexOf(nm)>=0)) return false;
+      var d=String(iv.TxnDate||'').slice(0,10);
+      if(d && Math.abs(_daysBetween(d, so.date))>7) return false;     // same delivery window
+      var iKeys=_invProdKeys(iv);
+      if(_coverageFrac(oKeys,iKeys) < 0.8) return false;              // essentially the same lines
+      if(!_qtyFits(oKeys,iKeys,oQty,_invQtyByProd(iv),null)) return false;
+      return true;
+    });
+    if(cands.length===1){
+      var iv=cands[0];
+      var updated=Object.assign({}, so, {invoiceDocNumber:iv.DocNumber||'', invoiceDate:String(iv.TxnDate||'').slice(0,10)||so.invoiceDate||'', lines:_orderLinesOf(so)});
+      try{ var sv=await saveOrder(updated); renamed.push({cust:so.customer, from:so.invoiceDocNumber, to:iv.DocNumber}); taken[_normInvNum(iv.DocNumber)]=true; haveNums[_normInvNum(iv.DocNumber)]=so.id; }catch(e){}
+    }
+    // 0 candidates → genuinely orphaned (not a rename); >1 → ambiguous, leave it.
+  }
+  if(renamed.length){
+    try{ _renderShippedOrdersSummary(); }catch(e){}
+    notify('Updated '+renamed.length+' invoice # that changed in QuickBooks:\n'+renamed.map(function(r){ return '#'+r.from+' → #'+r.to+' ('+r.cust+')'; }).join('\n'),{kind:'success'});
+  }
 }
 window.inoCheckQuickBooks=inoCheckQuickBooks;
 function inoSelectAll(on){ _inoList().forEach(function(i){ _inoSel[String(i.DocNumber)]=!!on; }); renderInoPanel(); }

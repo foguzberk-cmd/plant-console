@@ -4579,7 +4579,7 @@ function printProcessingSheet(orderIds,title){
   var rows=[]; // {customer, product, description, quantity}
   relevant.forEach(function(o){
     _orderLinesOf(o).forEach(function(l){
-      if(l.needsProcessing) rows.push({customer:o.customer||'(no customer)',product:l.product||'(no product)',description:l.description||'',quantity:l.quantity||''});
+      if(l.needsProcessing) rows.push({customer:o.customer||'(no customer)',product:l.product||'(no product)',description:l.description||'',quantity:l.quantity||'',unit:l.unit||''});
     });
   });
   if(!rows.length){ notify('Nothing is currently checked as needing processing.'); return; }
@@ -4600,7 +4600,7 @@ function printProcessingSheet(orderIds,title){
   var w=window.open('','_blank');
   if(!w){ notify('Please allow pop-ups for this site to print.'); return; }
   var rowsHtml=rows.map(function(r){
-    return '<tr><td>'+esc(r.customer)+'</td><td class="prod">'+esc(r.product)+'</td><td class="desc">'+esc(r.description)+'</td><td class="qty">'+esc(r.quantity)+'</td></tr>';
+    return '<tr><td>'+esc(r.customer)+'</td><td class="prod">'+esc(r.product)+'</td><td class="desc">'+esc(r.description)+'</td><td class="qty">'+esc(r.quantity)+(r.unit?' '+esc(r.unit):'')+'</td></tr>';
   }).join('');
   w.document.write('<html><head><title>'+esc(title)+'</title>'
     +'<style>'
@@ -4610,7 +4610,7 @@ function printProcessingSheet(orderIds,title){
       +'table{width:100%;border-collapse:collapse;font-size:13px}'
       +'th,td{border:1px solid #999;padding:7px 8px;text-align:left}'
       +'th{background:#f0f0f0;font-size:11px;text-transform:uppercase;letter-spacing:.03em}'
-      +'th.qty,td.qty{width:80px;text-align:right;font-weight:700}'
+      +'th.qty,td.qty{width:110px;text-align:right;font-weight:700;white-space:nowrap}'
     +'</style></head><body>'
     +'<h1>'+esc(title)+'</h1><div class="meta">'+rows.length+' item'+(rows.length!==1?'s':'')+' to process</div>'
     +'<table><thead><tr><th>Customer</th><th class="prod">Product</th><th class="desc">Description</th><th class="qty">Qty</th></tr></thead><tbody>'+rowsHtml+'</tbody></table>'

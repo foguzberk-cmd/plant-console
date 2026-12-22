@@ -23566,6 +23566,10 @@ function _toggleDocLotScope(docId){
 window._toggleDocLotScope=_toggleDocLotScope;
 function _txnNeedsLotView(t){ return _txnUnlottedAll ? _txnUnlotted(t) : _txnNeedsLot(t); }
 function _itemUnlottedCount(it){ return transactions.filter(function(t){ return t.itemId===it.id && _txnUnlotted(t); }).length; }
+// Of the unlotted movements, how many are CREDIT MEMOS (returns)? Credit memos
+// are never auto-tied to a lot (only invoices/sales receipts are), so they always
+// need a lot assigned by hand — called out separately so they're easy to spot.
+function _itemUnlottedReturnCount(it){ return transactions.filter(function(t){ return t.itemId===it.id && t.type==='return' && _txnUnlotted(t); }).length; }
 // Items breakdown, from transactions
 // A lot BASELINE (Dec 2026, per Fikret's physical-count workflow): when the
 // user declares the lot breakdown of a product by hand (from the Lots editor),
@@ -24030,8 +24034,10 @@ function _itemLotSubRowsHtml(it,ncols){
     // ALL unlotted movements (not just the recently-flagged ones) so the whole
     // gap can be assigned to lots — {all:true}.
     var _lotScopeArg='{all:true,itemId:\''+_jsStrEsc(it.id)+'\'}';
-    var link=unlot?'<a href="#" onclick="goAssignLotsInTransactions(\''+nameJs+'\','+_lotScopeArg+');return false" style="color:#c4512c;font-weight:700">'+unlot+' movement'+(unlot!==1?'s':'')+' not tied to a lot — assign in Transactions ›</a>'
-      :(miss?'<a href="#" onclick="goAssignLotsInTransactions(\''+nameJs+'\','+_lotScopeArg+');return false" style="color:#c4512c;font-weight:700">assign in Transactions ›</a>':'');
+    var _cmUnlot=_itemUnlottedReturnCount(it);
+    var _cmNote=_cmUnlot?' <span style="color:#6b3fa0;font-weight:700" title="Credit memos (returns) are never auto-tied to a lot — assign the lot the product came back on">↩ incl. '+_cmUnlot+' credit memo'+(_cmUnlot!==1?'s':'')+'</span>':'';
+    var link=unlot?'<a href="#" onclick="goAssignLotsInTransactions(\''+nameJs+'\','+_lotScopeArg+');return false" style="color:#c4512c;font-weight:700">'+unlot+' movement'+(unlot!==1?'s':'')+' not tied to a lot — assign in Transactions ›</a>'+_cmNote
+      :(miss?'<a href="#" onclick="goAssignLotsInTransactions(\''+nameJs+'\','+_lotScopeArg+');return false" style="color:#c4512c;font-weight:700">assign in Transactions ›</a>'+_cmNote:_cmNote);
     out+='<tr class="lot-subrow" style="background:var(--bg)"><td></td><td style="padding-left:28px;font-size:12.5px;color:var(--muted);font-style:italic">↳ Unknown lot #</td><td></td>'+qtyCell(b.unknown)
       +rest('<div style="display:flex;justify-content:space-between;align-items:center;gap:10px"><span>'+(link||'')+'</span>'+lotDots('__unknown__')+'</div>')+'</tr>';
   }
@@ -24452,7 +24458,13 @@ window.openOrderLotMenu=openOrderLotMenu;
 document.addEventListener('keydown',function(e){ if(e.key==='Escape'){ var x=document.getElementById('orderLotMenu'); if(x) x.remove(); } });
 async function _postTxnLots(txnId,lots){
   var r=await fetch('/api/txn-lots',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({txnId:txnId,lots:lots})});
-  var j=await r.json(); if(!r.ok||!j.success) throw new Error(j.error||('HTTP '+r.status));
+  // The server always answers JSON. If we get HTML back (a Render 502/restart
+  // page, a gateway timeout, a login redirect), JSON.parse throws the cryptic
+  // "Unexpected token '<'" — turn that into a plain, actionable message instead.
+  var _t=await r.text(), j;
+  try{ j=JSON.parse(_t); }
+  catch(e){ throw new Error((r.status>=500||r.status===0||/^\s*</.test(_t)) ? 'The server didn’t respond properly — it may be restarting after an update. Wait ~30 seconds and try Save again.' : ('Unexpected server response ('+r.status+'). Try again in a moment.')); }
+  if(!r.ok||!j.success) throw new Error(j.error||('HTTP '+r.status));
   if(j.entry) txnLots[txnId]=j.entry; else delete txnLots[txnId];
   _bumpTxnLots();
   _lotCache.key='';

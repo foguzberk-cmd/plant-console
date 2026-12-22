@@ -24340,7 +24340,7 @@ function _lotSuggestionsTxn(t){
   var bal=_lotBalancesAsOf(t&&t.itemId, ship);
   var cur=''; var e0=_effectiveTxnLots(t); if(e0&&!e0.unassigned&&e0.source==='txn'&&e0.lots.length===1) cur=String(e0.lots[0].lot||'').trim().toUpperCase();
   var keys={}; Object.keys(bal).forEach(function(k){ keys[k]=1; }); Object.keys(m).forEach(function(k){ keys[k]=1; });
-  Object.keys(keys)
+  var sorted=Object.keys(keys)
     .filter(function(k){
       var recAt=m[k]?m[k].at:null;
       if(ship && recAt && recAt>ship) return false;            // not received yet
@@ -24348,12 +24348,22 @@ function _lotSuggestionsTxn(t){
       var q=bal[k]?bal[k].qty:0;
       return q>0.0005 || k===cur || _isLotHeld(t&&t.itemId, lotName); // in stock, already on this line, or on hold (shown as ON HOLD)
     })
-    .sort(function(a,b){ var ra=m[a]?m[a].at:'', rb=m[b]?m[b].at:''; return String(rb).localeCompare(String(ra)) || String((m[b]||bal[b]||{}).lot||'').localeCompare(String((m[a]||bal[a]||{}).lot||''),undefined,{numeric:true}); })
-    .forEach(function(k){
-      var lotName=(m[k]&&m[k].lot)||(bal[k]&&bal[k].lot)||k;
-      var q=bal[k]?bal[k].qty:0;
-      list.push({v:lotName,label:'This product · '+fmtNum2(Math.max(0,q))+' lbs left',held:_isLotHeld(t&&t.itemId, lotName)});
-    });
+    .sort(function(a,b){ var ra=m[a]?m[a].at:'', rb=m[b]?m[b].at:''; return String(rb).localeCompare(String(ra)) || String((m[b]||bal[b]||{}).lot||'').localeCompare(String((m[a]||bal[a]||{}).lot||''),undefined,{numeric:true}); });
+  // Cap to the product's REAL on-hand, newest lots first. A lot's balance only
+  // drops when a shipment is TIED to it — product that shipped WITHOUT a lot
+  // (into "Unknown") never drew its lot down, so old, physically-gone lots still
+  // read a positive balance. Showing all of them is the clutter Fikret saw. So
+  // only offer the newest lots whose balances add up to what's actually on hand;
+  // the rest are phantom and hidden. Always keep the lot already on this line and
+  // any held lot. If on-hand can't be read (<=0), fall back to showing them all.
+  var _it=_txnItem(t), onHand=_it?_itemQbQty(_it):0, cum=0;
+  sorted.forEach(function(k){
+    var lotName=(m[k]&&m[k].lot)||(bal[k]&&bal[k].lot)||k;
+    var q=bal[k]?bal[k].qty:0, held=_isLotHeld(t&&t.itemId, lotName);
+    var within = onHand>0 ? (cum < onHand-0.0005) : true;      // still headroom under real on-hand
+    cum += q;
+    if(within || k===cur || held) list.push({v:lotName,label:'This product · '+fmtNum2(Math.max(0,q))+' lbs left',held:held});
+  });
   return list;
 }
 // ===== Order-form Lot # box: restrict to THIS product's in-stock lots + Unknown =====
@@ -24366,15 +24376,31 @@ function _orderLotInfo(productName){
   var it=(typeof _itemByNameFast==='function')?_itemByNameFast(productName):null;
   var opts=[], allow={'UNKNOWN':1}, seen={}, netByK={};
   if(it){
+    var recIdx=(typeof _receivedLotsIndex==='function')?(_receivedLotsIndex()[it.id]||{}):{};
+    var pos=[];
     try{
       _lotNetBreakdown(it).rows.forEach(function(r){
         var v=String(r.lot||'').trim(); if(!v) return; var K=v.toUpperCase();
         netByK[K]={v:v,net:Number(r.net)||0};
-        // Held lots stay in the list (shown as ON HOLD) but out of `allow`, so
-        // they're visible yet can't be picked or typed.
-        if((Number(r.net)||0)>0.0005 && !seen[K]){ seen[K]=1; var held=_isLotHeld(it.id,v); if(!held) allow[K]=1; opts.push({v:v,net:r.net,held:held}); }
+        if((Number(r.net)||0)>0.0005) pos.push({v:v,K:K,net:Number(r.net)||0,at:(recIdx[K]&&recIdx[K].at)||''});
       });
     }catch(e){}
+    // Cap to the product's REAL on-hand, newest-received first. A lot's balance
+    // only drops when a shipment is TIED to it, so lots whose product shipped out
+    // UNtied (into "Unknown") still read full — those phantom lots are hidden here
+    // so only genuinely-in-stock lots are offered. Held lots are always surfaced
+    // below. If on-hand can't be read (<=0), fall back to showing them all.
+    pos.sort(function(a,b){ return String(b.at).localeCompare(String(a.at)) || String(b.v).localeCompare(String(a.v),undefined,{numeric:true}); });
+    var onHand=_itemQbQty(it), cum=0;
+    pos.forEach(function(r){
+      var held=_isLotHeld(it.id,r.v);
+      var within = onHand>0 ? (cum < onHand-0.0005) : true;
+      cum += r.net;
+      if(!(within || held)) return;              // phantom, non-held → hide
+      if(seen[r.K]) return; seen[r.K]=1;
+      if(!held) allow[r.K]=1;                     // held stays out of `allow` (visible, not pickable)
+      opts.push({v:r.v,net:r.net,held:held});
+    });
     // Always surface HELD lots too — even ones with no free stock left — so staff
     // can see the lot exists and is on hold. Never selectable (not in `allow`).
     var hm=_heldLotMap(it.id);

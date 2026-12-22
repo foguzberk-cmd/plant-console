@@ -20676,7 +20676,7 @@ function renderTxnTable(){
     if(_txnUnlottedAll){
       var _unLines=filtered.filter(_txnUnlotted);
       var _unNet=_unLines.reduce(function(s,t){ return s+_txnSigned(t); },0);
-      _un.textContent=_unLines.length?('· showing only lines you can assign a lot to now (a received lot exists on/before their date) — net '+fmtNum2(_unNet)+' lbs across '+_unLines.length+' line'+(_unLines.length!==1?'s':'')):'· nothing to assign right now — receive the lot first, then its shipments can be assigned ✓';
+      _un.textContent=_unLines.length?('· showing only lines you can assign a lot to now (the product has a lot in stock) — net '+fmtNum2(_unNet)+' lbs across '+_unLines.length+' line'+(_unLines.length!==1?'s':'')):'· nothing to assign right now — no in-stock lot for these products yet ✓';
     } else { _un.textContent=''; }
   }
 
@@ -23614,7 +23614,21 @@ function _lotPreCutNet(itemId, atDate){
   Object.keys(out).forEach(function(k){ out[k].net=Math.round(out[k].net*1000)/1000; });
   return out;
 }
+// Cache keyed by item id + a version that changes whenever anything feeding the
+// breakdown changes. Without this, calling _lotNetBreakdown per unlotted line in
+// the Missing-lot view (now that the lot picker sources from it) would rescan all
+// transactions ~800× and lock up the tab on a large dataset.
+var _lotNetBreakdownCache={v:'',m:{}};
 function _lotNetBreakdown(it){
+  if(!it) return {rows:[],lotsTotal:0,unknown:0,qb:0,hasBaseline:false};
+  var ver=_txnLotsVer+'|'+transactions.length+'|'+(orders||[]).length+'|'+items.length;
+  if(_lotNetBreakdownCache.v!==ver) _lotNetBreakdownCache={v:ver,m:{}};
+  if(_lotNetBreakdownCache.m[it.id]) return _lotNetBreakdownCache.m[it.id];
+  var _out=_lotNetBreakdownImpl(it);
+  _lotNetBreakdownCache.m[it.id]=_out;
+  return _out;
+}
+function _lotNetBreakdownImpl(it){
   var base=_lotBaselineOf(it.id); // {map:{LOT->{lot,qty}}, at} or null
   var rec={}, order=[];
   function ensure(lot){ var k=String(lot).trim().toUpperCase(); if(!rec[k]){ rec[k]={lot:lot,inQty:0,outQty:0,base:(base&&base.map[k]?base.map[k].qty:0),hasBase:!!(base&&base.map[k])}; order.push(k); } return rec[k]; }
@@ -24298,9 +24312,12 @@ function _lotBalancesAsOf(itemId, asOfDate){
   Object.keys(bal).forEach(function(k){ bal[k].qty=Math.max(0, Math.round(bal[k].qty*1000)/1000); });
   _lotBalAsOfCache.m[key]=bal; return bal;
 }
-// Can this lot go on this line? Only SHIPMENT (outgoing) lines are restricted:
-// the lot must have been received on or before the shipment's date. Incoming
-// lines (receiving) are where lots are created, so they're never restricted.
+// Can this lot go on this line? The only hard block is a HELD lot. Per Fikret's
+// workflow we no longer enforce the strict "received on/before the shipment's
+// date" rule — invoice dates in QuickBooks often predate when the lot was
+// actually received/declared, which was blocking perfectly valid in-stock lots
+// (a product whose lots were set up on the Items tab, or received after the
+// invoice date, could not be assigned at all). Any in-stock lot can be assigned.
 // '' = OK, otherwise a plain-English reason.
 function _lotAssignError(t, lot){
   var v=String(lot||'').trim();
@@ -24308,13 +24325,6 @@ function _lotAssignError(t, lot){
   if(!t || _txnSigned(t)>0) return ''; // incoming = receiving; type the new lot freely
   // A held lot can't be shipped out until an admin releases it.
   if(_isLotHeld(t.itemId, v)) return 'Lot '+v+' is ON HOLD and can’t be shipped or assigned. An admin must release it first.';
-  var m=_receivedLotsIndex()[t.itemId];
-  // No received lots on record for this product yet — nothing to check against.
-  if(!m || !Object.keys(m).length) return '';
-  var rd=_lotReceivedDate(t.itemId, v);
-  if(!rd) return 'Lot '+v+' hasn’t been received for this product yet. Assign it on its receiving line (the incoming transaction from QuickBooks) first — then it can be shipped.';
-  var ship=String(t.date||'').slice(0,10);
-  if(ship && rd>ship) return 'Lot '+v+' was received on '+rd+', which is after this shipment’s date ('+ship+'). A lot can’t be shipped before it’s received.';
   return '';
 }
 // Pick list for a line: Unassigned + this product's received lots. On a
@@ -24334,35 +24344,27 @@ function _lotSuggestionsTxn(t){
       .forEach(function(r){ list.push({v:r.lot,label:'This product · received '+(r.at||'—')}); });
     return list;
   }
-  // Shipment line: only lots that still have stock AS OF the ship date — a lot
-  // that's sold out by then isn't shippable, so don't offer it. Keep the lot
-  // already on this line even if it now reads 0, so an existing pick stays set.
-  var bal=_lotBalancesAsOf(t&&t.itemId, ship);
+  // Shipment line: offer this product's IN-STOCK lots, from the SAME source the
+  // Items-tab breakdown and the order-line picker use (_lotNetBreakdown) — so all
+  // three always agree. The old path used only tied-transaction balances received
+  // on/before the ship date, which silently offered NOTHING for a product whose
+  // lots were declared on the Items tab or received after the invoice's date
+  // (exactly what left Fikret unable to pick any lot). Per Fikret's workflow we
+  // don't enforce received-before-shipped here — any lot currently in stock can be
+  // picked. Capped to real on-hand (newest first) so phantom, never-drawn-down
+  // lots don't clutter the list; the lot already on the line and held lots always stay.
+  var it=_txnItem(t);
+  var recIdx=_receivedLotsIndex()[t&&t.itemId]||{};
   var cur=''; var e0=_effectiveTxnLots(t); if(e0&&!e0.unassigned&&e0.source==='txn'&&e0.lots.length===1) cur=String(e0.lots[0].lot||'').trim().toUpperCase();
-  var keys={}; Object.keys(bal).forEach(function(k){ keys[k]=1; }); Object.keys(m).forEach(function(k){ keys[k]=1; });
-  var sorted=Object.keys(keys)
-    .filter(function(k){
-      var recAt=m[k]?m[k].at:null;
-      if(ship && recAt && recAt>ship) return false;            // not received yet
-      var lotName=(m[k]&&m[k].lot)||(bal[k]&&bal[k].lot)||k;
-      var q=bal[k]?bal[k].qty:0;
-      return q>0.0005 || k===cur || _isLotHeld(t&&t.itemId, lotName); // in stock, already on this line, or on hold (shown as ON HOLD)
-    })
-    .sort(function(a,b){ var ra=m[a]?m[a].at:'', rb=m[b]?m[b].at:''; return String(rb).localeCompare(String(ra)) || String((m[b]||bal[b]||{}).lot||'').localeCompare(String((m[a]||bal[a]||{}).lot||''),undefined,{numeric:true}); });
-  // Cap to the product's REAL on-hand, newest lots first. A lot's balance only
-  // drops when a shipment is TIED to it — product that shipped WITHOUT a lot
-  // (into "Unknown") never drew its lot down, so old, physically-gone lots still
-  // read a positive balance. Showing all of them is the clutter Fikret saw. So
-  // only offer the newest lots whose balances add up to what's actually on hand;
-  // the rest are phantom and hidden. Always keep the lot already on this line and
-  // any held lot. If on-hand can't be read (<=0), fall back to showing them all.
-  var _it=_txnItem(t), onHand=_it?_itemQbQty(_it):0, cum=0;
-  sorted.forEach(function(k){
-    var lotName=(m[k]&&m[k].lot)||(bal[k]&&bal[k].lot)||k;
-    var q=bal[k]?bal[k].qty:0, held=_isLotHeld(t&&t.itemId, lotName);
+  var rows=[];
+  try{ if(it) _lotNetBreakdown(it).rows.forEach(function(r){ var v=String(r.lot||'').trim(); if(!v) return; var K=v.toUpperCase(); rows.push({v:v,K:K,net:Number(r.net)||0,at:(recIdx[K]&&recIdx[K].at)||''}); }); }catch(e){}
+  rows.sort(function(a,b){ return String(b.at).localeCompare(String(a.at)) || String(b.v).localeCompare(String(a.v),undefined,{numeric:true}); });
+  var onHand=it?_itemQbQty(it):0, cum=0;
+  rows.forEach(function(r){
+    var held=_isLotHeld(t&&t.itemId, r.v), hasStock=r.net>0.0005;
     var within = onHand>0 ? (cum < onHand-0.0005) : true;      // still headroom under real on-hand
-    cum += q;
-    if(within || k===cur || held) list.push({v:lotName,label:'This product · '+fmtNum2(Math.max(0,q))+' lbs left',held:held});
+    if(hasStock) cum += r.net;
+    if((hasStock && within) || r.K===cur || held) list.push({v:r.v,label:'This product · '+fmtNum2(Math.max(0,r.net))+' lbs left',held:held});
   });
   return list;
 }

@@ -24313,6 +24313,50 @@ function _lotBalancesAsOf(itemId, asOfDate){
   _lotBalAsOfCache.m[key]=bal; return bal;
 }
 // Can this lot go on this line? The only hard block is a HELD lot. Per Fikret's
+// ===== Shared lots across pack-size variants (Dec 2026) =====
+// Per Fikret: the pack sizes of a gyro (e.g. "Gyro Beef Ground 100 LB / 75 LB /
+// 50 LB") are the SAME physical product — one production lot is packed into any
+// box size. QuickBooks tracks each size as its own item, so a lot received under
+// the 100 LB item was invisible when assigning a lot to a 75 LB line. These
+// helpers pool a product's lots across all its pack-size variants so any size
+// offers the same lots, with a combined on-hand ceiling.
+// Base name = plain product name minus a trailing pack size like "100 LB".
+function _lotBaseName(name){
+  var n=_plainProductName(name); // UPPERCASED, text after the last ':'
+  return n.replace(/\s+\d+(\.\d+)?\s*(LB|LBS|#|OZ|KG|G)\.?\s*$/,'').trim();
+}
+var _lotPoolCache={key:'',m:{}};
+function _lotPoolItemsFor(it){
+  if(!it) return [];
+  var key=items.length+'|'+(items[0]&&items[0].id||'');
+  if(_lotPoolCache.key!==key) _lotPoolCache={key:key,m:{}};
+  var base=_lotBaseName(it.name||'');
+  if(_lotPoolCache.m[base]) return _lotPoolCache.m[base];
+  var pool=items.filter(function(x){ return x && _lotTrackedItem(x) && _lotBaseName(x.name||'')===base; });
+  if(!pool.length) pool=[it];
+  _lotPoolCache.m[base]=pool;
+  return pool;
+}
+function _isLotHeldPool(pool, lot){ return (pool||[]).some(function(p){ return _isLotHeld(p.id, lot); }); }
+// Combined in-stock lots across all pack-size variants: net per lot summed over
+// the pool (one physical batch, so the gyro's true lot balance), the earliest
+// received date for each, and the pool's combined on-hand as the cap ceiling.
+function _poolLotRows(it){
+  var pool=_lotPoolItemsFor(it);
+  var byLot={}, onHand=0;
+  var recIdxAll=(typeof _receivedLotsIndex==='function')?_receivedLotsIndex():{};
+  pool.forEach(function(p){
+    onHand += _itemQbQty(p);
+    var ri=recIdxAll[p.id]||{};
+    try{ _lotNetBreakdown(p).rows.forEach(function(r){ var v=String(r.lot||'').trim(); if(!v) return; var K=v.toUpperCase();
+      if(!byLot[K]) byLot[K]={v:v,K:K,net:0,at:''};
+      byLot[K].net += Number(r.net)||0;
+      var at=(ri[K]&&ri[K].at)||'';
+      if(at && (!byLot[K].at || at<byLot[K].at)) byLot[K].at=at;   // earliest received across variants
+    }); }catch(e){}
+  });
+  return {rows:Object.keys(byLot).map(function(K){ return byLot[K]; }), onHand:Math.round(onHand*1000)/1000};
+}
 // workflow we no longer enforce the strict "received on/before the shipment's
 // date" rule — invoice dates in QuickBooks often predate when the lot was
 // actually received/declared, which was blocking perfectly valid in-stock lots
@@ -24323,8 +24367,9 @@ function _lotAssignError(t, lot){
   var v=String(lot||'').trim();
   if(!v || v.toLowerCase()==='unassigned') return '';
   if(!t || _txnSigned(t)>0) return ''; // incoming = receiving; type the new lot freely
-  // A held lot can't be shipped out until an admin releases it.
-  if(_isLotHeld(t.itemId, v)) return 'Lot '+v+' is ON HOLD and can’t be shipped or assigned. An admin must release it first.';
+  // A held lot can't be shipped out until an admin releases it (held under ANY
+  // pack-size variant counts — one physical batch).
+  if(_isLotHeldPool(_lotPoolItemsFor(_txnItem(t)), v)) return 'Lot '+v+' is ON HOLD and can’t be shipped or assigned. An admin must release it first.';
   return '';
 }
 // Pick list for a line: Unassigned + this product's received lots. On a
@@ -24344,25 +24389,25 @@ function _lotSuggestionsTxn(t){
       .forEach(function(r){ list.push({v:r.lot,label:'This product · received '+(r.at||'—')}); });
     return list;
   }
-  // Shipment line: offer this product's IN-STOCK lots, from the SAME source the
-  // Items-tab breakdown and the order-line picker use (_lotNetBreakdown) — so all
-  // three always agree. The old path used only tied-transaction balances received
-  // on/before the ship date, which silently offered NOTHING for a product whose
-  // lots were declared on the Items tab or received after the invoice's date
-  // (exactly what left Fikret unable to pick any lot). Per Fikret's workflow we
-  // don't enforce received-before-shipped here — any lot currently in stock can be
-  // picked. Capped to real on-hand (newest first) so phantom, never-drawn-down
-  // lots don't clutter the list; the lot already on the line and held lots always stay.
-  var it=_txnItem(t);
-  var recIdx=_receivedLotsIndex()[t&&t.itemId]||{};
+  // Shipment line: offer the product's IN-STOCK lots, POOLED across every
+  // pack-size variant of the same gyro (100/75/50 LB share one physical lot), from
+  // the same source the Items-tab breakdown and the order-line picker use — so all
+  // three agree. The old path used only tied-transaction balances received on/before
+  // the ship date, which offered NOTHING for a product whose lots live under a
+  // different pack size, were declared on the Items tab, or were received after the
+  // invoice's date. Per Fikret's workflow we don't enforce received-before-shipped —
+  // any in-stock lot can be picked. Capped to the pool's combined on-hand (newest
+  // first) so phantom, never-drawn-down lots don't clutter it; the lot already on the
+  // line and held lots always stay.
+  var it=_txnItem(t), pool=it?_lotPoolItemsFor(it):[];
   var cur=''; var e0=_effectiveTxnLots(t); if(e0&&!e0.unassigned&&e0.source==='txn'&&e0.lots.length===1) cur=String(e0.lots[0].lot||'').trim().toUpperCase();
-  var rows=[];
-  try{ if(it) _lotNetBreakdown(it).rows.forEach(function(r){ var v=String(r.lot||'').trim(); if(!v) return; var K=v.toUpperCase(); rows.push({v:v,K:K,net:Number(r.net)||0,at:(recIdx[K]&&recIdx[K].at)||''}); }); }catch(e){}
+  var pr=it?_poolLotRows(it):{rows:[],onHand:0};
+  var rows=pr.rows.slice();
   rows.sort(function(a,b){ return String(b.at).localeCompare(String(a.at)) || String(b.v).localeCompare(String(a.v),undefined,{numeric:true}); });
-  var onHand=it?_itemQbQty(it):0, cum=0;
+  var onHand=pr.onHand, cum=0;
   rows.forEach(function(r){
-    var held=_isLotHeld(t&&t.itemId, r.v), hasStock=r.net>0.0005;
-    var within = onHand>0 ? (cum < onHand-0.0005) : true;      // still headroom under real on-hand
+    var held=_isLotHeldPool(pool, r.v), hasStock=r.net>0.0005;
+    var within = onHand>0 ? (cum < onHand-0.0005) : true;      // still headroom under combined on-hand
     if(hasStock) cum += r.net;
     if((hasStock && within) || r.K===cur || held) list.push({v:r.v,label:'This product · '+fmtNum2(Math.max(0,r.net))+' lbs left',held:held});
   });
@@ -24378,24 +24423,19 @@ function _orderLotInfo(productName){
   var it=(typeof _itemByNameFast==='function')?_itemByNameFast(productName):null;
   var opts=[], allow={'UNKNOWN':1}, seen={}, netByK={};
   if(it){
-    var recIdx=(typeof _receivedLotsIndex==='function')?(_receivedLotsIndex()[it.id]||{}):{};
-    var pos=[];
-    try{
-      _lotNetBreakdown(it).rows.forEach(function(r){
-        var v=String(r.lot||'').trim(); if(!v) return; var K=v.toUpperCase();
-        netByK[K]={v:v,net:Number(r.net)||0};
-        if((Number(r.net)||0)>0.0005) pos.push({v:v,K:K,net:Number(r.net)||0,at:(recIdx[K]&&recIdx[K].at)||''});
-      });
-    }catch(e){}
-    // Cap to the product's REAL on-hand, newest-received first. A lot's balance
+    var pool=_lotPoolItemsFor(it);
+    var pr=_poolLotRows(it);                       // lots POOLED across pack-size variants
+    pr.rows.forEach(function(r){ netByK[r.K]={v:r.v,net:r.net}; });
+    var pos=pr.rows.filter(function(r){ return r.net>0.0005; });
+    // Cap to the pool's combined on-hand, newest-received first. A lot's balance
     // only drops when a shipment is TIED to it, so lots whose product shipped out
     // UNtied (into "Unknown") still read full — those phantom lots are hidden here
     // so only genuinely-in-stock lots are offered. Held lots are always surfaced
     // below. If on-hand can't be read (<=0), fall back to showing them all.
     pos.sort(function(a,b){ return String(b.at).localeCompare(String(a.at)) || String(b.v).localeCompare(String(a.v),undefined,{numeric:true}); });
-    var onHand=_itemQbQty(it), cum=0;
+    var onHand=pr.onHand, cum=0;
     pos.forEach(function(r){
-      var held=_isLotHeld(it.id,r.v);
+      var held=_isLotHeldPool(pool,r.v);
       var within = onHand>0 ? (cum < onHand-0.0005) : true;
       cum += r.net;
       if(!(within || held)) return;              // phantom, non-held → hide
@@ -24403,10 +24443,9 @@ function _orderLotInfo(productName){
       if(!held) allow[r.K]=1;                     // held stays out of `allow` (visible, not pickable)
       opts.push({v:r.v,net:r.net,held:held});
     });
-    // Always surface HELD lots too — even ones with no free stock left — so staff
-    // can see the lot exists and is on hold. Never selectable (not in `allow`).
-    var hm=_heldLotMap(it.id);
-    if(hm){ Object.keys(hm).forEach(function(K){ if(seen[K]) return; seen[K]=1; var rec=hm[K]||{}; var v=rec.lot||(netByK[K]&&netByK[K].v)||K; var net=netByK[K]?netByK[K].net:0; opts.push({v:v,net:net,held:true}); }); }
+    // Always surface HELD lots too — even ones with no free stock left — across
+    // every pack-size variant. Never selectable (not in `allow`).
+    pool.forEach(function(p){ var hm=_heldLotMap(p.id); if(!hm) return; Object.keys(hm).forEach(function(K){ if(seen[K]) return; seen[K]=1; var rec=hm[K]||{}; var v=rec.lot||(netByK[K]&&netByK[K].v)||K; var net=netByK[K]?netByK[K].net:0; opts.push({v:v,net:net,held:true}); }); });
   }
   opts.sort(function(a,b){ return String(b.v).localeCompare(String(a.v),undefined,{numeric:true}); });
   return {opts:opts, allow:allow};
@@ -24512,8 +24551,10 @@ function _applyTxnLotToOrders(txnId, lots){
   var it=_txnItem(t); var prod=_plainProductName(it&&it.name?it.name:''); if(!prod) return;
   var assigned=(lots||[]).map(function(l){ return String(l&&l.lot||'').trim(); }).filter(Boolean);
   if(!assigned.length) return;                      // cleared — nothing to push
-  var uniq=[]; assigned.forEach(function(L){ if(uniq.indexOf(L.toUpperCase())<0) uniq.push(L.toUpperCase()); });
+  var uniq=[], uniqDisplay=[], _seenU={};
+  assigned.forEach(function(L){ var U=L.toUpperCase(); if(!_seenU[U]){ _seenU[U]=1; uniq.push(U); uniqDisplay.push(L); } });
   var single=(uniq.length===1)?assigned[0]:null;    // one lot for the whole line
+  var combined=uniqDisplay.join(', ');              // for a split, show every lot on the order line
   var toSave=[], conflicts=[], appliedCount=0;
   (orders||[]).forEach(function(o){
     if(_normInvNum(o.invoiceDocNumber)!==inv) return;
@@ -24521,13 +24562,14 @@ function _applyTxnLotToOrders(txnId, lots){
     var newLines=lines.map(function(l){
       if(_plainProductName(l.product)!==prod) return l;
       var cur=String(l.lot||'').trim(); var unknown=(!cur || cur.toUpperCase()==='UNKNOWN');
-      if(single){
-        if(unknown){ dirty=true; appliedCount++; return Object.assign({},l,{lot:single}); }
-        if(cur.toUpperCase()!==single.toUpperCase()) conflicts.push((o.customer||'Order')+' (Inv #'+(o.invoiceDocNumber||'?')+'): order has Lot '+cur+', invoice was assigned Lot '+single);
-        return l;
-      }
-      // Invoice split across several lots — one order line can't hold them all.
-      if(unknown || uniq.indexOf(cur.toUpperCase())<0) conflicts.push((o.customer||'Order')+' (Inv #'+(o.invoiceDocNumber||'?')+'): invoice split across lots '+assigned.join(', ')+' — set the order Lot # by hand');
+      // Whether one lot or a split, put the invoice's lot(s) on the order line when
+      // it still shows Unknown. The line's Lot # field can hold a split as
+      // "26351, 26356" (display/traceability — the transaction keeps the exact
+      // per-lot quantities). Only warn when the order already carries a specific
+      // lot that isn't among what the invoice was assigned.
+      var want=single||combined;
+      if(unknown){ dirty=true; appliedCount++; return Object.assign({},l,{lot:want}); }
+      if(uniq.indexOf(cur.toUpperCase())<0) conflicts.push((o.customer||'Order')+' (Inv #'+(o.invoiceDocNumber||'?')+'): order has Lot '+cur+', invoice was assigned '+(single?('Lot '+single):('lots '+combined))+' — check the order Lot #');
       return l;
     });
     if(dirty) toSave.push(Object.assign({},o,{lines:newLines}));
@@ -24537,8 +24579,8 @@ function _applyTxnLotToOrders(txnId, lots){
       try{ if(currentSectionId==='orders'){ _renderShippedOrdersSummary(); _renderOrdersWeekSummary(); } }catch(e){}
     });
   }
-  if(appliedCount) notify('Lot '+single+' applied to '+appliedCount+' order line'+(appliedCount!==1?'s':'')+' that showed Unknown.',{kind:'success'});
-  if(conflicts.length) notify('⚠ Lot conflict — order not changed:\n'+conflicts.slice(0,4).join('\n')+(conflicts.length>4?'\n…and '+(conflicts.length-4)+' more':''),{kind:'error'});
+  if(appliedCount) notify((single?('Lot '+single):('Lots '+combined))+' applied to '+appliedCount+' order line'+(appliedCount!==1?'s':'')+' that showed Unknown.',{kind:'success'});
+  if(conflicts.length) notify('⚠ Lot mismatch — order not changed:\n'+conflicts.slice(0,4).join('\n')+(conflicts.length>4?'\n…and '+(conflicts.length-4)+' more':''),{kind:'error'});
 }
 window._applyTxnLotToOrders=_applyTxnLotToOrders;
 async function saveTxnLot(txnId,value,inp){

@@ -23477,10 +23477,20 @@ function _lotCacheFresh(){
       orderLot[t.id]=cands[i].lot; cands.splice(i,1);
     });
   });
-  // lots whose line got a different id (e.g. after a sync) are found by the line itself
-  var byFp={}, ids={}; transactions.forEach(function(t){ ids[t.id]=1; });
-  Object.keys(txnLots||{}).forEach(function(id){ var e=txnLots[id]; if(ids[id]||!e||!e.fp) return; var k=e.fp.docId+'|'+e.fp.itemId+'|'+Number(e.fp.qty); if(!byFp[k]) byFp[k]=e; });
-  _lotCache={key:key,baseline:baseline,orderLot:orderLot,byFp:byFp};
+  // lots whose line got a different id (e.g. after a sync) are found by the line itself.
+  // byFp keys on the QuickBooks docId; byFpNum keys on the invoice NUMBER as a
+  // fallback — a sync can hand the same invoice a new docId (void+recreate, line
+  // reorder, re-connect), and when it does the docId match misses even though the
+  // invoice number is unchanged. That was tying lots coming loose by themselves
+  // after a sync (Dec 2026). num-ambiguous lines (two identical lots on one
+  // invoice number) are dropped from byFpNum so it never guesses wrong.
+  var byFp={}, byFpNum={}, byFpNumBad={}, ids={}; transactions.forEach(function(t){ ids[t.id]=1; });
+  Object.keys(txnLots||{}).forEach(function(id){ var e=txnLots[id]; if(ids[id]||!e||!e.fp) return;
+    var k=e.fp.docId+'|'+e.fp.itemId+'|'+Number(e.fp.qty); if(!byFp[k]) byFp[k]=e;
+    if(e.fp.num){ var kn=_normInvNum(e.fp.num)+'|'+e.fp.itemId+'|'+Number(e.fp.qty);
+      if(byFpNum[kn]!==undefined||byFpNumBad[kn]){ byFpNumBad[kn]=1; delete byFpNum[kn]; } else byFpNum[kn]=e; }
+  });
+  _lotCache={key:key,baseline:baseline,orderLot:orderLot,byFp:byFp,byFpNum:byFpNum};
   return _lotCache;
 }
 // A single-lot assignment means "this whole line is this lot." The typed-in
@@ -23515,6 +23525,8 @@ function _effectiveTxnLotsRaw(t){
   if(e&&Array.isArray(e.lots)&&e.lots.length) return {lots:_lotQtyFill(e.lots,t),source:'txn'};
   var lc=_lotCacheFresh(); // one call, not three
   var f=(lc.byFp||{})[(t.docId||'')+'|'+(t.itemId||'')+'|'+Number(t.qty)];
+  // Fallback: same invoice number + product + qty, for when the docId changed on sync.
+  if(!f && t.num){ f=(lc.byFpNum||{})[_normInvNum(t.num)+'|'+(t.itemId||'')+'|'+Number(t.qty)]; }
   if(f&&f.unassigned) return {lots:[],source:'txn',unassigned:true};
   if(f&&Array.isArray(f.lots)&&f.lots.length) return {lots:_lotQtyFill(f.lots,t),source:'txn'};
   var ol=lc.orderLot[t.id];

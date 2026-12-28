@@ -24472,7 +24472,14 @@ function _lotSuggestionsTxn(t){
     var held=_isLotHeldPool(pool, r.v), hasStock=r.net>0.0005;
     var within = onHand>0 ? (cum < onHand-0.0005) : true;      // still headroom under combined on-hand
     if(hasStock) cum += r.net;
-    if((hasStock && within) || r.K===cur || held) list.push({v:r.v,label:'This product · '+fmtNum2(Math.max(0,r.net))+' lbs left',held:held});
+    if((hasStock && within) || r.K===cur || held){
+      // The lbs shown must be THIS exact item's own stock of the lot, NOT the pool
+      // total across pack sizes (Dec 2026, per Fikret: "26356 shows 1,810 but Gyro
+      // Chicken 50 LB of 26356 is only 210"). Which lots appear is still pool-based
+      // so a shared production lot stays visible across box sizes.
+      var hereNet=it?_lotNetInItem(it.id, r.v):r.net;
+      list.push({v:r.v,label:'This product · '+fmtNum2(Math.max(0,hereNet))+' lbs left',held:held});
+    }
   });
   return list;
 }
@@ -24507,9 +24514,10 @@ function _orderLotInfo(productName){
       // assigning it would drive that item's lot negative. Lots produced under a
       // different box size are still shown (so staff can read the number) but not
       // in `allow`; picking one warns "not received here — note it in Description".
-      var hereStock=_lotNetInItem(it.id, r.v)>0.0005;
+      var hereNet=_lotNetInItem(it.id, r.v), hereStock=hereNet>0.0005;
       if(!held && hereStock) allow[r.K]=1;
-      opts.push({v:r.v,net:r.net,held:held,notHere:(!held && !hereStock)});
+      // Show THIS item's own lbs for in-stock lots, not the pooled total (Dec 2026).
+      opts.push({v:r.v,net:(held?r.net:hereNet),held:held,notHere:(!held && !hereStock)});
     });
     // Always surface HELD lots too — even ones with no free stock left — across
     // every pack-size variant. Never selectable (not in `allow`).

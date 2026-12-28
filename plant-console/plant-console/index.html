@@ -23456,7 +23456,22 @@ function _lotCacheFresh(){
   transactions.forEach(function(t){ if((t.qbDocType==='Invoice'||t.qbDocType==='SalesReceipt')&&_lotTrackedTxn(t)){ var inv=_normInvNum(t.num); var it=_txnItem(t); var k=inv+'|'+_plainProductName(it&&it.name); (lineGroups[k]=lineGroups[k]||[]).push(t); } });
   Object.keys(lineGroups).forEach(function(k){
     var cands=(byInv[k]||[]).slice(); if(!cands.length) return;
-    lineGroups[k].forEach(function(t){
+    var txns=lineGroups[k];
+    // SPLIT case (Dec 2026): QuickBooks has ONE invoice line for a product, but the
+    // order shipped it from several lots (separate order lines, each with its own
+    // lot + count) that add up to the line's quantity. Carry that whole split onto
+    // the transaction line — as [{lot,qty},…] — instead of collapsing it to a
+    // single lot. This is what made the Transactions "Edit lot #" show one lot when
+    // the order clearly used two.
+    if(txns.length===1 && cands.length>1){
+      var t0=txns[0], q0=Math.abs(Number(t0.qty)||0);
+      var sum=cands.reduce(function(a,c){ return a+(Number(c.count)||0); },0);
+      if(q0>0 && cands.every(function(c){ return (Number(c.count)||0)>0; }) && Math.abs(sum-q0)<Math.max(0.5, q0*0.01)){
+        orderLot[t0.id]=cands.map(function(c){ return {lot:c.lot, qty:Number(c.count)||0}; });
+        return; // whole split assigned
+      }
+    }
+    txns.forEach(function(t){
       var q=Math.abs(Number(t.qty)||0), i=cands.findIndex(function(c){ return Math.abs(c.count-q)<0.01; });
       if(i<0) i=0; if(!cands[i]) return;
       orderLot[t.id]=cands[i].lot; cands.splice(i,1);
@@ -23502,7 +23517,12 @@ function _effectiveTxnLotsRaw(t){
   var f=(lc.byFp||{})[(t.docId||'')+'|'+(t.itemId||'')+'|'+Number(t.qty)];
   if(f&&f.unassigned) return {lots:[],source:'txn',unassigned:true};
   if(f&&Array.isArray(f.lots)&&f.lots.length) return {lots:_lotQtyFill(f.lots,t),source:'txn'};
-  var ol=lc.orderLot[t.id]; if(ol) return {lots:[{lot:ol,qty:Math.abs(Number(t.qty)||0)}],source:'order'};
+  var ol=lc.orderLot[t.id];
+  if(ol){
+    // Array form = the order split this one invoice line across several lots.
+    if(Array.isArray(ol)) return {lots:ol.map(function(x){ return {lot:x.lot, qty:Math.abs(Number(x.qty)||0)}; }), source:'order'};
+    return {lots:[{lot:ol,qty:Math.abs(Number(t.qty)||0)}],source:'order'};
+  }
   return null;
 }
 // A movement dated ON OR BEFORE the product's by-hand lot baseline ("Lot

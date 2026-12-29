@@ -5107,7 +5107,7 @@ function _shippedWeekBodyHtml(weekOrders,wi,q,fmtDayOrd){
                 +_orderLotInputHtml(o,l,li) // Lot # can be entered or corrected after shipping (Nov 2026)
                 +'<span style="flex-shrink:0;text-align:right;min-width:60px">'
                   +(l.quantity?'<b style="white-space:nowrap">'+esc(l.quantity)+(l.unit?' '+esc(l.unit):'')+'</b>':'')
-                  +(String(l.finalCount||'').trim()!==''?'<div style="font-size:12px;font-weight:700;color:var(--ink);white-space:nowrap">Weighed: '+esc(l.finalCount)+(l.unit?' '+esc(l.unit):'')+(l.lot?' · Lot '+esc(l.lot):'')+'</div>':'')
+                  +(String(l.finalCount||'').trim()!==''?'<div style="font-size:12px;font-weight:700;color:var(--ink);white-space:nowrap">Weighed: '+esc(l.finalCount)+(l.unit?' '+esc(l.unit):'')+(l.lot?' · Lot '+_orderLineLotLabel(o,l):'')+'</div>':'')
                 +'</span>'
               +'</div>';
             }).join('')
@@ -22742,6 +22742,55 @@ window.openItemLots=openItemLots;
 // ONE shared #ordLotList datalist (rendered once per orders render) instead of
 // a per-line datalist + a 1,033-item scan — that per-line work was what made
 // the Orders tab crawl once lot tracking covered all products.
+// ===== Split-lot display on order lines (Dec 2026) =========================
+// A shipped Gyro line can be split across lots — the invoice line is one, but
+// the shipment drew from two production lots. The transaction holds the exact
+// per-lot quantities; the order line should auto-SHOW that split (26351 ·600,
+// 26356 ·400) instead of a single un-editable "26351, 26356" string, and
+// tapping it opens the same split editor used on the Transactions tab.
+var _txnInvItemCache=null, _txnInvItemCacheKey='';
+function _txnByInvItemIndex(){
+  var key=(transactions?transactions.length:0)+'|'+_txnLotsVer;
+  if(_txnInvItemCache && _txnInvItemCacheKey===key) return _txnInvItemCache;
+  var idx={};
+  (transactions||[]).forEach(function(t){ if(!(t.qbDocType==='Invoice'||t.qbDocType==='SalesReceipt')||!t.itemId) return; var inv=_normInvNum(t.num); if(!inv) return; var k=inv+'|'+t.itemId; (idx[k]=idx[k]||[]).push(t); });
+  _txnInvItemCache=idx; _txnInvItemCacheKey=key; return idx;
+}
+// [{lot,qty}] when the line is split across 2+ lots, else null. Prefers the
+// order's own saved split, then mirrors the matching invoice-line transaction.
+function _orderLineLotSplit(o,l){
+  if(l && Array.isArray(l.lotSplit) && l.lotSplit.length>1 && l.lotSplit.every(function(s){ return s&&s.lot&&Number(s.qty)>0; }))
+    return l.lotSplit.map(function(s){ return {lot:String(s.lot), qty:Number(s.qty)||0}; });
+  var inv=_normInvNum(o&&o.invoiceDocNumber); if(!inv) return null;
+  var it=(typeof _itemByNameFast==='function')?_itemByNameFast(l&&l.product):null; if(!it) return null;
+  var arr=_txnByInvItemIndex()[inv+'|'+it.id]||[];
+  for(var i=0;i<arr.length;i++){ var e=_effectiveTxnLots(arr[i]); if(e && !e.unassigned && e.lots && e.lots.length>1) return e.lots.map(function(x){ return {lot:String(x.lot), qty:Math.abs(Number(x.qty)||0)}; }); }
+  return null;
+}
+// Lot label for an order line: a split shows each lot with its weight.
+function _orderLineLotLabel(o,l){
+  var sp=_orderLineLotSplit(o,l);
+  if(sp) return sp.map(function(s){ return esc(s.lot)+' ·'+fmtNum2(s.qty); }).join(', ');
+  return esc(l&&l.lot||'');
+}
+// Tap handler for the order-line Lot # box. On a SHIPPED, invoiced Gyro line it
+// opens the invoice's split editor (same one as the Transactions tab) so the lot
+// can be changed or split there; otherwise it falls back to the simple single-lot
+// menu (e.g. a received order that hasn't shipped yet, or a non-Gyro line).
+function openOrderLotPicker(inp, orderId, lineIdx){
+  try{
+    var o=(orders||[]).find(function(x){ return x.id===orderId; });
+    var l=o?_orderLinesOf(o)[lineIdx]:null;
+    var isGyro=l && typeof _gyroItemByName==='function' && !!_gyroItemByName(l.product);
+    if(o && o.shipped && o.invoiceDocNumber && isGyro){
+      var inv=_normInvNum(o.invoiceDocNumber);
+      var tx=(transactions||[]).find(function(t){ return (t.qbDocType==='Invoice'||t.qbDocType==='SalesReceipt') && _normInvNum(t.num)===inv && _lotTrackedTxn(t); });
+      if(tx && tx.docId){ openInvoiceLotEditor(tx.docId); return; }
+    }
+  }catch(e){}
+  openOrderLotMenu(inp);
+}
+window.openOrderLotPicker=openOrderLotPicker;
 function _orderLotInputHtml(o,l,li){
   var nm=String(l.product||'').trim(); if(!nm) return ''; // nothing to lot on an empty line
   var raw=_itemByNameFast(nm);
@@ -22750,8 +22799,8 @@ function _orderLotInputHtml(o,l,li){
   // for every other product the lot is optional, so the box stays neutral.
   var mustLot=_needsLot(l.product,l.finalCount) && !String(l.lot||'').trim();
   return '<span style="position:relative;display:inline-flex;align-items:center;width:86px;flex-shrink:0">'
-    +'<input type="text" id="lot-'+esc(o.id)+'-'+li+'" data-lot-product="'+esc(l.product||'')+'" value="'+esc(l.lot||'')+'" placeholder="Lot #" readonly title="Tap to pick an in-stock lot or Unknown" onclick="openOrderLotMenu(this)" onchange="updateOrderLineLot(\''+esc(o.id)+'\','+li+',this.value)" style="width:100%;padding:5px 18px 5px 6px;border:1.5px solid '+(mustLot?'#d9a441':'var(--line)')+';border-radius:6px;font-size:12px;font-family:var(--mono);background:var(--bg);color:var(--ink);cursor:pointer">'
-    +'<span onclick="openOrderLotMenu(this.previousElementSibling)" style="position:absolute;right:5px;color:var(--muted);font-size:10px;cursor:pointer">▾</span>'
+    +'<input type="text" id="lot-'+esc(o.id)+'-'+li+'" data-lot-product="'+esc(l.product||'')+'" value="'+esc(l.lot||'')+'" placeholder="Lot #" readonly title="Tap to pick a lot, or split across lots" onclick="openOrderLotPicker(this,\''+esc(o.id)+'\','+li+')" onchange="updateOrderLineLot(\''+esc(o.id)+'\','+li+',this.value)" style="width:100%;padding:5px 18px 5px 6px;border:1.5px solid '+(mustLot?'#d9a441':'var(--line)')+';border-radius:6px;font-size:12px;font-family:var(--mono);background:var(--bg);color:var(--ink);cursor:pointer">'
+    +'<span onclick="openOrderLotPicker(this.previousElementSibling,\''+esc(o.id)+'\','+li+')" style="position:absolute;right:5px;color:var(--muted);font-size:10px;cursor:pointer">▾</span>'
   +'</span>';
 }
 function _needsLot(product,count){

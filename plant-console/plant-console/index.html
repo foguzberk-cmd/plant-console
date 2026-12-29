@@ -23450,7 +23450,16 @@ function _lotCacheFresh(){
   // invoice # → lots entered on the shipped order's lines, per product (in line order)
   var byInv={};
   (orders||[]).forEach(function(o){ var n=_normInvNum(o.invoiceDocNumber); if(!n||!o.shipped) return;
-    _orderLinesOf(o).forEach(function(l){ if(!l.lot) return; var k=n+'|'+_plainProductName(l.product); (byInv[k]=byInv[k]||[]).push({lot:l.lot,count:_parseQtyNumber(l.finalCount||l.quantity)}); }); });
+    _orderLinesOf(o).forEach(function(l){ if(!l.lot) return; var k=n+'|'+_plainProductName(l.product);
+      // A split line carries per-lot quantities in l.lotSplit — push each lot on its
+      // own so one invoice line can inherit the full split (26351×600 + 26356×300),
+      // instead of the combined "26351, 26356" string becoming one phantom lot.
+      if(Array.isArray(l.lotSplit) && l.lotSplit.length>1 && l.lotSplit.every(function(s){ return s&&s.lot&&Number(s.qty)>0; })){
+        l.lotSplit.forEach(function(s){ (byInv[k]=byInv[k]||[]).push({lot:s.lot,count:Math.abs(Number(s.qty)||0)}); });
+      } else {
+        (byInv[k]=byInv[k]||[]).push({lot:l.lot,count:_parseQtyNumber(l.finalCount||l.quantity)});
+      }
+    }); });
   var orderLot={};
   var lineGroups={};
   transactions.forEach(function(t){ if((t.qbDocType==='Invoice'||t.qbDocType==='SalesReceipt')&&_lotTrackedTxn(t)){ var inv=_normInvNum(t.num); var it=_txnItem(t); var k=inv+'|'+_plainProductName(it&&it.name); (lineGroups[k]=lineGroups[k]||[]).push(t); } });
@@ -24642,6 +24651,16 @@ function _applyTxnLotToOrders(txnId, lots){
   assigned.forEach(function(L){ var U=L.toUpperCase(); if(!_seenU[U]){ _seenU[U]=1; uniq.push(U); uniqDisplay.push(L); } });
   var single=(uniq.length===1)?assigned[0]:null;    // one lot for the whole line
   var combined=uniqDisplay.join(', ');              // for a split, show every lot on the order line
+  // Per-lot quantities for a split, kept ON THE ORDER LINE too (not only on the
+  // transaction). The Items-tab breakdown rebuilds a transaction's lots from the
+  // order when a sync breaks the transaction's own lot tie — without the split
+  // quantities here it treated "26351, 26356" as ONE phantom lot (the -900 row)
+  // and deducted nothing from 26351 or 26356 (Dec 2026).
+  var splitArr=null;
+  if(uniq.length>1){
+    var qByU={}; (lots||[]).forEach(function(l){ var U=String(l&&l.lot||'').trim().toUpperCase(); if(!U) return; qByU[U]=(qByU[U]||0)+Math.abs(Number(l&&l.qty)||0); });
+    splitArr=uniqDisplay.map(function(disp){ return {lot:disp, qty:Math.round((qByU[disp.toUpperCase()]||0)*1000)/1000}; });
+  }
   var toSave=[], conflicts=[], appliedCount=0;
   (orders||[]).forEach(function(o){
     if(_normInvNum(o.invoiceDocNumber)!==inv) return;
@@ -24655,7 +24674,7 @@ function _applyTxnLotToOrders(txnId, lots){
       // per-lot quantities). Only warn when the order already carries a specific
       // lot that isn't among what the invoice was assigned.
       var want=single||combined;
-      if(unknown){ dirty=true; appliedCount++; return Object.assign({},l,{lot:want}); }
+      if(unknown){ dirty=true; appliedCount++; return Object.assign({},l,{lot:want,lotSplit:splitArr}); }
       if(uniq.indexOf(cur.toUpperCase())<0) conflicts.push((o.customer||'Order')+' (Inv #'+(o.invoiceDocNumber||'?')+'): order has Lot '+cur+', invoice was assigned '+(single?('Lot '+single):('lots '+combined))+' — check the order Lot #');
       return l;
     });

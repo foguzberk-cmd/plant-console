@@ -16575,7 +16575,8 @@ function _lppCellHtml(it){
   if(!lp) return '<td style="font-family:var(--mono);font-size:13px;text-align:right" title="No QuickBooks bill found for this product"><span style="color:var(--muted)">—</span></td>';
   var d=lp.date?fmtDateUS(lp.date):'';
   var tip='Last bought'+(d?' '+d:'')+(lp.vendor?' from '+lp.vendor:'')+(lp.num?' ('+lp.num+')':'');
-  return '<td style="font-family:var(--mono);font-size:13px;text-align:right" title="'+esc(tip)+'">'+fmtMoney(lp.price)+'</td>';
+  // Show the last-purchase DATE under the price (Dec 2026, per Fikret).
+  return '<td style="font-family:var(--mono);font-size:13px;text-align:right" title="'+esc(tip)+'">'+fmtMoney(lp.price)+(d?'<div style="font-size:10px;color:var(--muted);font-weight:500;white-space:nowrap">'+esc(d)+'</div>':'')+'</td>';
 }
 var _ITEMS_NCOLS=9; // columns in the main Items table (lot sub-rows span the rest) — includes the Halal column
 function itemsTable(list){

@@ -24724,7 +24724,18 @@ function _applyTxnLotToOrders(txnId, lots){
       // lot that isn't among what the invoice was assigned.
       var want=single||combined;
       if(unknown){ dirty=true; appliedCount++; return Object.assign({},l,{lot:want,lotSplit:splitArr}); }
-      if(uniq.indexOf(cur.toUpperCase())<0) conflicts.push((o.customer||'Order')+' (Inv #'+(o.invoiceDocNumber||'?')+'): order has Lot '+cur+', invoice was assigned '+(single?('Lot '+single):('lots '+combined))+' — check the order Lot #');
+      // The order's Lot # can itself be a split string ("26351, 26356"), so compare
+      // each lot it lists — not the whole string — against what the invoice was
+      // assigned. Warn only if the order lists a lot the invoice did NOT get; an
+      // exact or subset match is not a conflict (Dec 2026: a split order was warning
+      // "order has 26351, 26356, invoice assigned 26351, 26356" against itself).
+      var curLots=cur.split(',').map(function(s){ return s.trim().toUpperCase(); }).filter(Boolean);
+      var hasForeign=curLots.some(function(k){ return uniq.indexOf(k)<0; });
+      if(hasForeign){ conflicts.push((o.customer||'Order')+' (Inv #'+(o.invoiceDocNumber||'?')+'): order has Lot '+cur+', invoice was assigned '+(single?('Lot '+single):('lots '+combined))+' — check the order Lot #'); return l; }
+      // Order already shows the full split as a combined string but has no per-lot
+      // quantities yet — stamp them so the breakdown deducts each lot correctly.
+      var sameSet=(curLots.length===uniq.length && uniq.every(function(k){ return curLots.indexOf(k)>=0; }));
+      if(sameSet && splitArr && !(Array.isArray(l.lotSplit)&&l.lotSplit.length>1)){ dirty=true; return Object.assign({},l,{lotSplit:splitArr}); }
       return l;
     });
     if(dirty) toSave.push(Object.assign({},o,{lines:newLines}));

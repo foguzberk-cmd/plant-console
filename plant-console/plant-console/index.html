@@ -16587,11 +16587,34 @@ function _lppCellHtml(it){
   // Show the last-purchase DATE under the price (Dec 2026, per Fikret).
   return '<td style="font-family:var(--mono);font-size:13px;text-align:right" title="'+esc(tip)+'">'+fmtMoney(lp.price)+(d?'<div style="font-size:10px;color:var(--muted);font-weight:500;white-space:nowrap">'+esc(d)+'</div>':'')+'</td>';
 }
+// ----- Sort the Items tables by last-purchase DATE (Dec 2026, per Fikret) -----
+// Click the LPP column header to order rows by the date of the most recent
+// QuickBooks bill (newest first, click again for oldest first). Items with no
+// bill sort to the bottom. Applies in every view (plain, by category, by location).
+var _itemsSort={key:'',dir:-1};
+function _applyItemsSort(list,getIt){
+  if(_itemsSort.key!=='lppDate') return list;
+  var m=_lastPurchasePriceMap(), pick=getIt||function(x){return x;};
+  return list.slice().sort(function(A,B){
+    var a=pick(A), b=pick(B);
+    var da=(m[a.id]&&m[a.id].date)||'', db=(m[b.id]&&m[b.id].date)||'';
+    if(!da&&!db) return (a.name||'').localeCompare(b.name||'');
+    if(!da) return 1; if(!db) return -1;
+    if(da===db) return (a.name||'').localeCompare(b.name||'');
+    return _itemsSort.dir*(da<db?-1:1);
+  });
+}
+function _lppSortCaret(){ return _itemsSort.key==='lppDate'?(_itemsSort.dir<0?' ↓':' ↑'):''; }
+function sortItemsByLpp(){
+  if(_itemsSort.key==='lppDate') _itemsSort.dir*=-1; else { _itemsSort.key='lppDate'; _itemsSort.dir=-1; }
+  renderItemsTable();
+}
+window.sortItemsByLpp=sortItemsByLpp;
 var _ITEMS_NCOLS=9; // columns in the main Items table (lot sub-rows span the rest) — includes the Halal column
 function itemsTable(list){
   if(!list.length) return '<div style="padding:28px 24px;text-align:center;color:var(--muted);font-size:13px">No items match the current filters.</div>';
   var avgDailyQtyById=_itemsAvgDailyQtySoldTrailing28();
-  return '<table class="txn-table"><thead><tr><th>SKU</th><th>Product Name</th><th style="text-align:center" title="Halal status (admin can tap a badge to change it)">Halal</th><th>Sales Description</th><th style="text-align:right">Quantity</th><th style="text-align:right" title="Last purchase price: the unit price on the most recent QuickBooks bill for this product">LPP</th><th style="text-align:right" title="Sales price listed in QuickBooks">Price</th><th style="text-align:right;border-left:1.5px solid var(--line)" title="Current on-hand ÷ average daily units shipped over the trailing 28 days">Days of Supply</th><th></th></tr></thead><tbody>'+list.map(function(it){ return itemRow(it,avgDailyQtyById)+(_itemLotsCollapsed[it.id]?'':_itemLotSubRowsHtml(it,_ITEMS_NCOLS)); }).join('')+'</tbody></table>';
+  return '<table class="txn-table"><thead><tr><th>SKU</th><th>Product Name</th><th style="text-align:center" title="Halal status (admin can tap a badge to change it)">Halal</th><th>Sales Description</th><th style="text-align:right">Quantity</th><th style="text-align:right;cursor:pointer;user-select:none" title="Last purchase price — click to sort by last purchase date" onclick="sortItemsByLpp()">LPP'+_lppSortCaret()+'</th><th style="text-align:right" title="Sales price listed in QuickBooks">Price</th><th style="text-align:right;border-left:1.5px solid var(--line)" title="Current on-hand ÷ average daily units shipped over the trailing 28 days">Days of Supply</th><th></th></tr></thead><tbody>'+list.map(function(it){ return itemRow(it,avgDailyQtyById)+(_itemLotsCollapsed[it.id]?'':_itemLotSubRowsHtml(it,_ITEMS_NCOLS)); }).join('')+'</tbody></table>';
 }
 
 function renderItemsTable(){
@@ -16648,7 +16671,7 @@ function renderItemsTable(){
   if(status) status.textContent=filtered.length+' of '+items.length+' item'+(items.length!==1?'s':'');
 
   if(!groupByLoc && !groupByCategory){
-    wrap.innerHTML='<div class="txn-table-wrap">'+itemsTable(filtered)+'</div>';
+    wrap.innerHTML='<div class="txn-table-wrap">'+itemsTable(_applyItemsSort(filtered))+'</div>';
     return;
   }
 
@@ -16670,7 +16693,7 @@ function renderItemsTable(){
     });
     var catHtml='';
     catNames.forEach(function(g){
-      var groupItems=catGroups[g].slice().sort(function(a,b){ return (a.name||'').localeCompare(b.name||''); });
+      var groupItems=_itemsSort.key?_applyItemsSort(catGroups[g]):catGroups[g].slice().sort(function(a,b){ return (a.name||'').localeCompare(b.name||''); });
       catHtml+='<div style="margin-bottom:28px">'
         +'<div style="font-family:var(--mono);font-size:10px;letter-spacing:.18em;text-transform:uppercase;color:'+(g==='Ungrouped'?'var(--muted)':'var(--cold)')+';padding:10px 0 8px;border-bottom:2px solid '+(g==='Ungrouped'?'var(--line)':'var(--cold-soft)')+';margin-bottom:0">'
         +esc(g)+' <span style="color:var(--muted);font-weight:400">('+groupItems.length+' item'+(groupItems.length!==1?'s':'')+')</span></div>'
@@ -16707,7 +16730,7 @@ function renderItemsTable(){
       +'<div style="font-family:var(--mono);font-size:10px;letter-spacing:.18em;text-transform:uppercase;color:var(--cold);padding:10px 0 8px;border-bottom:2px solid var(--cold-soft);margin-bottom:0;display:flex;align-items:center;gap:8px">'
       +'<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:13px;stroke:var(--cold)"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/></svg>'
       +esc(s.name)+' <span style="color:var(--muted);font-weight:400">('+groups[s.id].length+' item'+(groups[s.id].length!==1?'s':'')+' · '+totLbs.toLocaleString('en-US',{minimumFractionDigits:0,maximumFractionDigits:2})+' on hand)</span></div>'
-      +'<div class="txn-table-wrap">'+itemsTableLoc(groups[s.id])+'</div></div>';
+      +'<div class="txn-table-wrap">'+itemsTableLoc(_applyItemsSort(groups[s.id],function(r){return r.it;}))+'</div></div>';
   });
   // Unassigned
   if(groups['__none__']){
@@ -16715,7 +16738,7 @@ function renderItemsTable(){
     html+='<div style="margin-bottom:28px">'
       +'<div style="font-family:var(--mono);font-size:10px;letter-spacing:.18em;text-transform:uppercase;color:var(--muted);padding:10px 0 8px;border-bottom:2px solid var(--line);margin-bottom:0">'
       +'No location assigned <span style="font-weight:400">('+groups['__none__'].length+' item'+(groups['__none__'].length!==1?'s':'')+' · '+totU.toLocaleString('en-US',{minimumFractionDigits:0,maximumFractionDigits:2})+')</span></div>'
-      +'<div class="txn-table-wrap">'+itemsTableLoc(groups['__none__'])+'</div></div>';
+      +'<div class="txn-table-wrap">'+itemsTableLoc(_applyItemsSort(groups['__none__'],function(r){return r.it;}))+'</div></div>';
   }
   wrap.innerHTML=html||'<div style="padding:28px;text-align:center;color:var(--muted);font-size:13px">No items match the current filters.</div>';
 }
@@ -16742,7 +16765,7 @@ function itemsTableLoc(rows){
       +'<button class="dots-btn" aria-label="Item actions" onclick="toggleItemMenu(event,this.dataset.id)" data-id="'+it.id+'"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:18px;height:18px;stroke:var(--muted)"><circle cx="12" cy="5" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="12" cy="19" r="1.5"/></svg></button>'
       +'</td></tr>';
   }).join('');
-  return '<table class="txn-table"><thead><tr><th>SKU</th><th>Product Name</th><th style="text-align:center" title="Halal status (admin can tap a badge to change it)">Halal</th><th>Sales Description</th><th style="text-align:right">Qty here</th><th style="text-align:right" title="Last purchase price: the unit price on the most recent QuickBooks bill for this product">LPP</th><th style="text-align:right" title="Sales price listed in QuickBooks">Price</th><th></th></tr></thead><tbody>'+body+'</tbody></table>';
+  return '<table class="txn-table"><thead><tr><th>SKU</th><th>Product Name</th><th style="text-align:center" title="Halal status (admin can tap a badge to change it)">Halal</th><th>Sales Description</th><th style="text-align:right">Qty here</th><th style="text-align:right;cursor:pointer;user-select:none" title="Last purchase price — click to sort by last purchase date" onclick="sortItemsByLpp()">LPP'+_lppSortCaret()+'</th><th style="text-align:right" title="Sales price listed in QuickBooks">Price</th><th></th></tr></thead><tbody>'+body+'</tbody></table>';
 }
 
 

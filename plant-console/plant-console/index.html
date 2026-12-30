@@ -5489,7 +5489,7 @@ function _orderLineRowHtml(line,isFirst,o){
     +'<input type="text" class="ord-line-description" value="'+esc(line.description||'')+'" placeholder="Description" style="padding:7px 8px;border:1.5px solid var(--line);border-radius:7px;font-size:12.5px;background:var(--bg);color:var(--ink)"/>'
     +'<input type="text" class="ord-line-quantity" inputmode="decimal" value="'+esc(line.quantity||'')+'" placeholder="Qty" oninput="_ordNumOnly(this)" onkeydown="if(event.key===\'Enter\'){event.preventDefault();_orderLineEnterAddsRow(this);}" style="padding:7px 6px;border:1.5px solid var(--line);border-radius:7px;font-size:12.5px;background:var(--bg);color:var(--ink)"/>'
     +'<select class="ord-line-unit" title="Unit for the quantity — press Enter to add another product" onkeydown="if(event.key===\'Enter\'){event.preventDefault();_orderLineEnterAddsRow(this);}" style="padding:7px 4px;border:1.5px solid var(--line);border-radius:7px;font-size:12px;background:var(--bg);color:var(--ink)">'+_unitOptionsHtml(line.unit||'')+'</select>'
-    +'<input type="text" class="ord-line-finalcount" value="'+esc(line.finalCount||'')+'" placeholder="Count" title="Final physical count for this product" style="padding:7px 6px;border:1.5px solid var(--line);border-radius:7px;font-size:12px;font-family:var(--mono);background:var(--bg);color:var(--ink)"/>'
+    +'<input type="text" inputmode="decimal" class="ord-line-finalcount" value="'+esc(line.finalCount||'')+'" placeholder="Count" title="Final physical count for this product" oninput="_countNumOnly(this)" style="padding:7px 6px;border:1.5px solid var(--line);border-radius:7px;font-size:12px;font-family:var(--mono);background:var(--bg);color:var(--ink)"/>'
     +'<span style="position:relative;display:inline-flex;align-items:center;width:100%">'
       +'<input type="text" class="ord-line-lot" value="'+esc(line.lot||'')+'" placeholder="Lot #" readonly title="Tap to pick an in-stock lot or Unknown" onclick="openOrderLotMenu(this)" onchange="_validateOrderLot(this)" style="width:100%;padding:7px 20px 7px 6px;border:1.5px solid var(--line);border-radius:7px;font-size:12px;font-family:var(--mono);background:var(--bg);color:var(--ink);cursor:pointer"/>'
       +'<span onclick="openOrderLotMenu(this.previousElementSibling)" style="position:absolute;right:6px;color:var(--muted);font-size:10px;cursor:pointer">▾</span>'
@@ -6404,7 +6404,7 @@ function _renderOrderRow(o){
                 +'<input type="checkbox" '+(l.needsProcessing?'checked':'')+' onchange="updateOrderLineNeedsProcessing(\''+esc(o.id)+'\','+li+',this)" style="width:14px;height:14px;cursor:pointer"/>Process'
               +'</label>'
               +_orderLotInputHtml(o,l,li)
-              +'<input type="text" id="cnt-'+esc(o.id)+'-'+li+'" value="'+esc(l.finalCount||'')+'" placeholder="Count" title="Final physical count for this product" onchange="updateOrderLineFinalCount(\''+esc(o.id)+'\','+li+',this.value)" style="width:78px;flex-shrink:0;padding:5px 6px;border:1.5px solid var(--line);border-radius:6px;font-size:12px;font-family:var(--mono);text-align:right;background:var(--bg);color:var(--ink)"/>'
+              +'<input type="text" inputmode="decimal" id="cnt-'+esc(o.id)+'-'+li+'" value="'+esc(l.finalCount||'')+'" placeholder="Count" title="Final physical count for this product" oninput="_countNumOnly(this)" onchange="updateOrderLineFinalCount(\''+esc(o.id)+'\','+li+',this.value)" style="width:78px;flex-shrink:0;padding:5px 6px;border:1.5px solid var(--line);border-radius:6px;font-size:12px;font-family:var(--mono);text-align:right;background:var(--bg);color:var(--ink)"/>'
               +'<span style="flex-shrink:0;width:42px;font-size:10.5px;color:var(--muted);white-space:nowrap">'+(l.unit?esc(l.unit):'')+'</span>'
             +'</div>';
           }).join(''))
@@ -7192,6 +7192,15 @@ async function _runShortageRescan(){
 // 0 twice doesn't create a duplicate — a matching line is pushed onto the
 // next day's order for the same customer, flagged shortageReschedule:true
 // so it's highlighted there too.
+// Count fields take a weight/quantity only — strip anything that isn't a digit
+// or a single decimal point as it's typed, so letters can't be entered (Dec 2026).
+function _countNumOnly(el){
+  if(!el) return;
+  var v=String(el.value||'').replace(/[^0-9.]/g,'');
+  var i=v.indexOf('.'); if(i>=0) v=v.slice(0,i+1)+v.slice(i+1).replace(/\./g,'');
+  if(v!==el.value) el.value=v;
+}
+window._countNumOnly=_countNumOnly;
 async function updateOrderLineFinalCount(id,lineIdx,value){
   var o=orders.find(function(x){return x.id===id;});
   if(!o) return;

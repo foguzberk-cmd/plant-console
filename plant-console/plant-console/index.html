@@ -24721,6 +24721,7 @@ function _applyTxnLotToOrders(txnId, lots){
   var t=transactions.find(function(x){ return x.id===txnId; }); if(!t) return;
   var inv=_normInvNum(t.num); if(!inv) return;
   var it=_txnItem(t); var prod=_plainProductName(it&&it.name?it.name:''); if(!prod) return;
+  var txnQty=Math.abs(Number(t.qty)||0);            // this invoice line's lbs — used to pick the right order line when the same product is on the order twice
   var assigned=(lots||[]).map(function(l){ return String(l&&l.lot||'').trim(); }).filter(Boolean);
   if(!assigned.length) return;                      // cleared — nothing to push
   var uniq=[], uniqDisplay=[], _seenU={};
@@ -24741,8 +24742,22 @@ function _applyTxnLotToOrders(txnId, lots){
   (orders||[]).forEach(function(o){
     if(_normInvNum(o.invoiceDocNumber)!==inv) return;
     var lines=_orderLinesOf(o); var dirty=false;
-    var newLines=lines.map(function(l){
-      if(_plainProductName(l.product)!==prod) return l;
+    // Which order line(s) does THIS invoice line map to? Product name alone isn't
+    // enough — the same product can be on the order twice (e.g. two GYRO LEAF 25 LB
+    // lines, 25 lbs and 50 lbs). When it is, match the line whose weighed count
+    // equals this invoice line's quantity, so each line gets its own lot instead of
+    // every same-named line being compared against this one lot (Dec 2026: that was
+    // the false "order has 26324, invoice assigned 26336" mismatch).
+    var cand=[]; lines.forEach(function(l,i){ if(_plainProductName(l.product)===prod) cand.push(i); });
+    if(!cand.length) return;
+    var target=cand;
+    if(cand.length>1 && txnQty>0){
+      var byQty=cand.filter(function(i){ var c=_parseQtyNumber(lines[i].finalCount||lines[i].quantity); return c>0 && Math.abs(c-txnQty)<0.5; });
+      if(byQty.length) target=byQty;
+    }
+    var targetSet={}; target.forEach(function(i){ targetSet[i]=1; });
+    var newLines=lines.map(function(l,i){
+      if(!targetSet[i]) return l;
       var cur=String(l.lot||'').trim(); var unknown=(!cur || cur.toUpperCase()==='UNKNOWN');
       // Whether one lot or a split, put the invoice's lot(s) on the order line when
       // it still shows Unknown. The line's Lot # field can hold a split as

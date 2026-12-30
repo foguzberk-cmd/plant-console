@@ -21000,16 +21000,20 @@ function openInvoiceLotEditor(docId){
       var clean=st.rows.filter(function(r){ return String(r.lot||'').trim()||String(r.qty||'').trim(); })
                        .map(function(r){ return {lot:String(r.lot||'').trim(), qty:Number(r.qty)}; });
       if(!clean.length){ payloads.push({id:t.id,lots:[]}); continue; } // cleared
-      if(clean.some(function(r){ return !r.lot; })){ errEl.textContent='Every quantity needs a lot # ('+_plainProductName((_txnItem(t)||{}).name||'')+').'; return; }
-      for(var c=0;c<clean.length;c++){ var er=_lotAssignError(t, clean[c].lot, clean[c].qty); if(er){ errEl.textContent=er; return; } }
-      if(clean.length===1){
+      // Empty lot fields no longer block the save — a line left with no lot # lands
+      // on "Unknown" (Dec 2026, per Fikret). Only the rows that actually name a lot
+      // are assigned; a line with no named lot at all is saved as Unknown (cleared).
+      var lotted=clean.filter(function(r){ return r.lot; });
+      if(!lotted.length){ payloads.push({id:t.id,lots:[]}); continue; } // whole line → Unknown
+      for(var c=0;c<lotted.length;c++){ var er=_lotAssignError(t, lotted[c].lot, lotted[c].qty); if(er){ errEl.textContent=er; return; } }
+      if(lotted.length===1){
         // Whole line to one lot — qty optional (backfilled from the line).
-        payloads.push({id:t.id, lots:(isNaN(clean[0].qty)||!clean[0].qty)?[{lot:clean[0].lot}]:[{lot:clean[0].lot,qty:clean[0].qty}]});
+        payloads.push({id:t.id, lots:(isNaN(lotted[0].qty)||!lotted[0].qty)?[{lot:lotted[0].lot}]:[{lot:lotted[0].lot,qty:lotted[0].qty}]});
       } else {
-        if(clean.some(function(r){ return isNaN(r.qty); })){ errEl.textContent='Each split lot needs a quantity ('+_plainProductName((_txnItem(t)||{}).name||'')+').'; return; }
-        var sum=Math.round(clean.reduce(function(a,r){ return a+(r.qty||0); },0)*1000)/1000;
+        if(lotted.some(function(r){ return isNaN(r.qty); })){ errEl.textContent='Each split lot needs a quantity ('+_plainProductName((_txnItem(t)||{}).name||'')+').'; return; }
+        var sum=Math.round(lotted.reduce(function(a,r){ return a+(r.qty||0); },0)*1000)/1000;
         if(Math.abs(sum-st.lineQty)>0.01){ errEl.textContent='The lots for '+_plainProductName((_txnItem(t)||{}).name||'')+' must add up to '+fmtNum2(st.lineQty)+' lbs (now '+fmtNum2(sum)+').'; return; }
-        payloads.push({id:t.id, lots:clean});
+        payloads.push({id:t.id, lots:lotted});
       }
     }
     var btn=bg.querySelector('#ilSave'); btn.disabled=true;

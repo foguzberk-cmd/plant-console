@@ -24770,7 +24770,7 @@ function _applyTxnLotToOrders(txnId, lots){
     var qByU={}; (lots||[]).forEach(function(l){ var U=String(l&&l.lot||'').trim().toUpperCase(); if(!U) return; qByU[U]=(qByU[U]||0)+Math.abs(Number(l&&l.qty)||0); });
     splitArr=uniqDisplay.map(function(disp){ return {lot:disp, qty:Math.round((qByU[disp.toUpperCase()]||0)*1000)/1000}; });
   }
-  var toSave=[], conflicts=[], appliedCount=0;
+  var toSave=[], appliedCount=0;
   (orders||[]).forEach(function(o){
     if(_normInvNum(o.invoiceDocNumber)!==inv) return;
     var lines=_orderLinesOf(o); var dirty=false;
@@ -24790,27 +24790,21 @@ function _applyTxnLotToOrders(txnId, lots){
     var targetSet={}; target.forEach(function(i){ targetSet[i]=1; });
     var newLines=lines.map(function(l,i){
       if(!targetSet[i]) return l;
-      var cur=String(l.lot||'').trim(); var unknown=(!cur || cur.toUpperCase()==='UNKNOWN');
-      // Whether one lot or a split, put the invoice's lot(s) on the order line when
-      // it still shows Unknown. The line's Lot # field can hold a split as
-      // "26351, 26356" (display/traceability — the transaction keeps the exact
-      // per-lot quantities). Only warn when the order already carries a specific
-      // lot that isn't among what the invoice was assigned.
+      var cur=String(l.lot||'').trim();
       var want=single||combined;
-      if(unknown){ dirty=true; appliedCount++; return Object.assign({},l,{lot:want,lotSplit:splitArr}); }
-      // The order's Lot # can itself be a split string ("26351, 26356"), so compare
-      // each lot it lists — not the whole string — against what the invoice was
-      // assigned. Warn only if the order lists a lot the invoice did NOT get; an
-      // exact or subset match is not a conflict (Dec 2026: a split order was warning
-      // "order has 26351, 26356, invoice assigned 26351, 26356" against itself).
       var curLots=cur.split(',').map(function(s){ return s.trim().toUpperCase(); }).filter(Boolean);
-      var hasForeign=curLots.some(function(k){ return uniq.indexOf(k)<0; });
-      if(hasForeign){ conflicts.push((o.customer||'Order')+' (Inv #'+(o.invoiceDocNumber||'?')+'): order has Lot '+cur+', invoice was assigned '+(single?('Lot '+single):('lots '+combined))+' — check the order Lot #'); return l; }
-      // Order already shows the full split as a combined string but has no per-lot
-      // quantities yet — stamp them so the breakdown deducts each lot correctly.
       var sameSet=(curLots.length===uniq.length && uniq.every(function(k){ return curLots.indexOf(k)>=0; }));
-      if(sameSet && splitArr && !(Array.isArray(l.lotSplit)&&l.lotSplit.length>1)){ dirty=true; return Object.assign({},l,{lotSplit:splitArr}); }
-      return l;
+      if(sameSet){
+        // Order already carries the right lot(s) — just make sure the per-lot split
+        // quantities are stamped so the breakdown deducts each lot correctly.
+        if(splitArr && !(Array.isArray(l.lotSplit)&&l.lotSplit.length>1)){ dirty=true; return Object.assign({},l,{lotSplit:splitArr}); }
+        return l;
+      }
+      // Unknown OR a different lot: the lot was just edited on the transaction, so
+      // REFRESH the order line to match it — no more "Lot mismatch — order not
+      // changed" (Dec 2026, per Fikret: the transaction is the source of truth).
+      dirty=true; appliedCount++;
+      return Object.assign({},l,{lot:want, lotSplit:splitArr});
     });
     if(dirty) toSave.push(Object.assign({},o,{lines:newLines}));
   });
@@ -24819,8 +24813,7 @@ function _applyTxnLotToOrders(txnId, lots){
       try{ if(currentSectionId==='orders'){ _renderShippedOrdersSummary(); _renderOrdersWeekSummary(); } }catch(e){}
     });
   }
-  if(appliedCount) notify((single?('Lot '+single):('Lots '+combined))+' applied to '+appliedCount+' order line'+(appliedCount!==1?'s':'')+' that showed Unknown.',{kind:'success'});
-  if(conflicts.length) notify('⚠ Lot mismatch — order not changed:\n'+conflicts.slice(0,4).join('\n')+(conflicts.length>4?'\n…and '+(conflicts.length-4)+' more':''),{kind:'error'});
+  if(appliedCount) notify((single?('Lot '+single):('Lots '+combined))+' applied to '+appliedCount+' order line'+(appliedCount!==1?'s':'')+'.',{kind:'success'});
 }
 window._applyTxnLotToOrders=_applyTxnLotToOrders;
 async function saveTxnLot(txnId,value,inp){

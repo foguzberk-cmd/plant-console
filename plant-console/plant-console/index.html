@@ -23544,12 +23544,18 @@ function _lotCacheFresh(){
   // after a sync (Dec 2026). num-ambiguous lines (two identical lots on one
   // invoice number) are dropped from byFpNum so it never guesses wrong.
   var byFp={}, byFpNum={}, byFpNumBad={}, ids={}; transactions.forEach(function(t){ ids[t.id]=1; });
-  Object.keys(txnLots||{}).forEach(function(id){ var e=txnLots[id]; if(ids[id]||!e||!e.fp) return;
+  // bySplit: every stored MULTI-lot split (with its exact per-lot quantities),
+  // keyed by invoice# + item, so a combined order-line string like "26252, 26316"
+  // can recover the real split even after a sync broke the transaction's own tie
+  // (txnLots entries are kept forever, just re-keyed) — Dec 2026.
+  var bySplit={};
+  Object.keys(txnLots||{}).forEach(function(id){ var e=txnLots[id]; if(!e||!e.fp) return;
     var k=e.fp.docId+'|'+e.fp.itemId+'|'+Number(e.fp.qty); if(!byFp[k]) byFp[k]=e;
     if(e.fp.num){ var kn=_normInvNum(e.fp.num)+'|'+e.fp.itemId+'|'+Number(e.fp.qty);
       if(byFpNum[kn]!==undefined||byFpNumBad[kn]){ byFpNumBad[kn]=1; delete byFpNum[kn]; } else byFpNum[kn]=e; }
+    if(e.fp.num && Array.isArray(e.lots) && e.lots.length>1){ var ks=_normInvNum(e.fp.num)+'|'+(e.fp.itemId||''); if(!bySplit[ks]) bySplit[ks]=e; }
   });
-  _lotCache={key:key,baseline:baseline,orderLot:orderLot,byFp:byFp,byFpNum:byFpNum};
+  _lotCache={key:key,baseline:baseline,orderLot:orderLot,byFp:byFp,byFpNum:byFpNum,bySplit:bySplit};
   return _lotCache;
 }
 // A single-lot assignment means "this whole line is this lot." The typed-in
@@ -23592,6 +23598,22 @@ function _effectiveTxnLotsRaw(t){
   if(ol){
     // Array form = the order split this one invoice line across several lots.
     if(Array.isArray(ol)) return {lots:ol.map(function(x){ return {lot:x.lot, qty:Math.abs(Number(x.qty)||0)}; }), source:'order'};
+    // A legacy combined string ("26252, 26316") must still be split into its lots,
+    // or the breakdown buckets it as one phantom lot and deducts nothing from the
+    // real two. Recover the exact per-lot quantities from the stored split if we
+    // can match it (invoice# + item + same lot set); otherwise split the line's
+    // quantity evenly so each lot at least shows (Dec 2026).
+    if(/,/.test(String(ol))){
+      var parts=String(ol).split(',').map(function(s){ return s.trim(); }).filter(Boolean);
+      var rec=(lc.bySplit||{})[_normInvNum(t.num)+'|'+(t.itemId||'')];
+      if(rec && Array.isArray(rec.lots) && rec.lots.length===parts.length){
+        var recSet=rec.lots.map(function(x){ return String(x.lot).trim().toUpperCase(); }).sort().join('|');
+        var olSet=parts.map(function(s){ return s.toUpperCase(); }).sort().join('|');
+        if(recSet===olSet) return {lots:rec.lots.map(function(x){ return {lot:x.lot, qty:Math.abs(Number(x.qty)||0)}; }), source:'order'};
+      }
+      var each=Math.abs(Number(t.qty)||0)/parts.length;
+      return {lots:parts.map(function(s){ return {lot:s, qty:each}; }), source:'order'};
+    }
     return {lots:[{lot:ol,qty:Math.abs(Number(t.qty)||0)}],source:'order'};
   }
   return null;

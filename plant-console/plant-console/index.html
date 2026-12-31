@@ -24815,9 +24815,19 @@ function _applyTxnLotToOrders(txnId, lots){
     var qByU={}; (lots||[]).forEach(function(l){ var U=String(l&&l.lot||'').trim().toUpperCase(); if(!U) return; qByU[U]=(qByU[U]||0)+Math.abs(Number(l&&l.qty)||0); });
     splitArr=uniqDisplay.map(function(disp){ return {lot:disp, qty:Math.round((qByU[disp.toUpperCase()]||0)*1000)/1000}; });
   }
+  // Customer on this invoice — so the lot can also reach a PO-only carry-over order
+  // (same customer + product, not yet tied to the invoice) — Dec 2026, per Fikret.
+  var invCust='';
+  for(var _oi=0;_oi<(orders||[]).length;_oi++){ var _o=orders[_oi]; if(_normInvNum(_o.invoiceDocNumber)===inv){ invCust=String(_o.customer||'').trim().toLowerCase(); break; } }
+  if(!invCust && typeof _lotTxnCustomer==='function'){ var _c=String(_lotTxnCustomer(t)||'').trim().toLowerCase(); if(_c && _c!=='—') invCust=_c; }
   var toSave=[], appliedCount=0;
   (orders||[]).forEach(function(o){
-    if(_normInvNum(o.invoiceDocNumber)!==inv) return;
+    var linked=(_normInvNum(o.invoiceDocNumber)===inv);
+    // A carry-over = a PO-only order (no invoice yet) for the same customer. Its lot
+    // is only FILLED when empty, never overwritten (a later delivery may ship a
+    // different lot).
+    var carry=(!linked && !String(o.invoiceDocNumber||'').trim() && invCust && String(o.customer||'').trim().toLowerCase()===invCust);
+    if(!linked && !carry) return;
     var lines=_orderLinesOf(o); var dirty=false;
     // Which order line(s) does THIS invoice line map to? Product name alone isn't
     // enough — the same product can be on the order twice (e.g. two GYRO LEAF 25 LB
@@ -24845,9 +24855,12 @@ function _applyTxnLotToOrders(txnId, lots){
         if(splitArr && !(Array.isArray(l.lotSplit)&&l.lotSplit.length>1)){ dirty=true; return Object.assign({},l,{lotSplit:splitArr}); }
         return l;
       }
-      // Unknown OR a different lot: the lot was just edited on the transaction, so
-      // REFRESH the order line to match it — no more "Lot mismatch — order not
-      // changed" (Dec 2026, per Fikret: the transaction is the source of truth).
+      // A PO-only carry-over: only FILL an empty lot, never overwrite one already set
+      // (its real lot may differ for a later delivery).
+      if(carry && cur && cur.toUpperCase()!=='UNKNOWN') return l;
+      // Unknown OR a different lot on a linked order: the lot was just edited on the
+      // transaction, so REFRESH the order line to match it — no more "Lot mismatch —
+      // order not changed" (Dec 2026, per Fikret: the transaction is the source of truth).
       dirty=true; appliedCount++;
       return Object.assign({},l,{lot:want, lotSplit:splitArr});
     });

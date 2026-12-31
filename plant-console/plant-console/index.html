@@ -23629,17 +23629,27 @@ function _expandComboLots(r, t){
   if(!r || r.unassigned || !Array.isArray(r.lots)) return r;
   if(!r.lots.some(function(l){ return /,/.test(String(l.lot||'')); })) return r;
   var lc=_lotCacheFresh();
-  var rec=(lc.bySplit||{})[_normInvNum(t&&t.num)+'|'+((t&&t.itemId)||'')];
+  // Recover the REAL per-lot amounts the user assigned, in order of trust: the
+  // order line's own split, then any stored split for this invoice+item. Spreading
+  // evenly is only a last resort when nothing real survives (Dec 2026, per Fikret:
+  // "it should be splitted whatever the user assigned" — never a 450/450 guess).
+  var recs=[];
+  var ol=lc.orderLot && lc.orderLot[t && t.id]; if(Array.isArray(ol)) recs.push(ol);
+  var bs=(lc.bySplit||{})[_normInvNum(t&&t.num)+'|'+((t&&t.itemId)||'')]; if(bs && Array.isArray(bs.lots)) recs.push(bs.lots);
+  function matchRec(parts){
+    var pSet=parts.map(function(s){ return s.toUpperCase(); }).sort().join('|');
+    for(var i=0;i<recs.length;i++){ var rl=recs[i]; if(!rl||rl.length!==parts.length) continue;
+      var rSet=rl.map(function(x){ return String(x.lot).trim().toUpperCase(); }).sort().join('|');
+      if(rSet===pSet) return rl; }
+    return null;
+  }
   var out=[];
   r.lots.forEach(function(l){
     var name=String(l.lot||'');
     if(!/,/.test(name)){ out.push(l); return; }
     var parts=name.split(',').map(function(s){ return s.trim(); }).filter(Boolean);
-    if(rec && Array.isArray(rec.lots) && rec.lots.length===parts.length){
-      var recSet=rec.lots.map(function(x){ return String(x.lot).trim().toUpperCase(); }).sort().join('|');
-      var pSet=parts.map(function(s){ return s.toUpperCase(); }).sort().join('|');
-      if(recSet===pSet){ rec.lots.forEach(function(x){ out.push({lot:x.lot, qty:Math.abs(Number(x.qty)||0)}); }); return; }
-    }
+    var rl=matchRec(parts);
+    if(rl){ rl.forEach(function(x){ out.push({lot:x.lot, qty:Math.abs(Number(x.qty)||0)}); }); return; }
     var each=Math.abs(Number(l.qty)||0)/parts.length;
     parts.forEach(function(s){ out.push({lot:s, qty:each}); });
   });

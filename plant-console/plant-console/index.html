@@ -22632,7 +22632,13 @@ async function _assignOrderLotsToInvoice(order, inv){
   _orderLinesOf(order).forEach(function(l){
     if(!l||!l.lot) return;
     var it=(typeof _itemByNameFast==='function')?_itemByNameFast(l.product):null;
-    pending.push({lot:String(l.lot).trim(), itemId:it?it.id:null, key:_prodKey(l.product), count:_parseQtyNumber(l.finalCount||l.quantity), used:false});
+    // Carry a split line's per-lot quantities so Match assigns the real split to the
+    // invoice line instead of writing the combined "26351, 26356" string as ONE lot
+    // (that recreated the phantom combined row after a sync) — Dec 2026.
+    var split=null;
+    if(Array.isArray(l.lotSplit) && l.lotSplit.length>1 && l.lotSplit.every(function(s){ return s&&s.lot&&Number(s.qty)>0; }))
+      split=l.lotSplit.map(function(s){ return {lot:String(s.lot).trim(), qty:Number(s.qty)}; });
+    pending.push({lot:String(l.lot).trim(), split:split, itemId:it?it.id:null, key:_prodKey(l.product), count:_parseQtyNumber(l.finalCount||l.quantity), used:false});
   });
   if(!pending.length) return 0;
   // These lots come FROM the order already, so the order→Unknown backfill has
@@ -22660,11 +22666,15 @@ async function _assignOrderLotsToInvoice(order, inv){
     }
     if(pick<0) continue;
     var txnId='qb_Invoice_'+inv.Id+'_'+li;
-    var cur=txnLots[txnId];
-    // Idempotent: if this line already carries exactly this lot, skip the write
-    // (so re-running Match doesn't re-POST everything every time).
-    if(cur && Array.isArray(cur.lots) && cur.lots.length===1 && String((cur.lots[0]||{}).lot||'').trim()===pending[pick].lot){ pending[pick].used=true; continue; }
-    try{ await _postTxnLots(txnId, [{lot:pending[pick].lot, qty:(qty||pending[pick].count||0)}]); wrote++; pending[pick].used=true; }catch(e){}
+    var cur=txnLots[txnId], pk=pending[pick];
+    var payload = pk.split ? pk.split : [{lot:pk.lot, qty:(qty||pk.count||0)}];
+    // Never collapse a real split into one combined lot: if the order line only gives
+    // a combined "A, B" string with no per-lot quantities, don't write it as a single
+    // lot (that's what recreated the phantom combined row). Leave the line's lots be.
+    if(!pk.split && /,/.test(pk.lot)){ pk.used=true; continue; }
+    // Idempotent: skip if this line already carries exactly these lot(s).
+    if(cur && Array.isArray(cur.lots) && cur.lots.length===payload.length && cur.lots.every(function(cl,ci){ return String((cl||{}).lot||'').trim().toUpperCase()===String((payload[ci]||{}).lot||'').trim().toUpperCase(); })){ pk.used=true; continue; }
+    try{ await _postTxnLots(txnId, payload); wrote++; pk.used=true; }catch(e){}
   }
   } finally { _lotBackfillSuppress--; }
   if(wrote){ try{ _lotCache.key=''; }catch(e){} }
@@ -23610,8 +23620,33 @@ function _lotQtyFill(lots,t){
 // then reads as UNLOTTED everywhere (Unknown-bucket total, Unknown-lot history,
 // the "needs lot #" / reassign flows), instead of being hidden behind a fake
 // lot. Only "Unknown"-named lots on a line leave it unassigned.
+// A lot whose NAME is itself a combined string ("26351, 26356") — however it got
+// stored (a Match write, a legacy order string) — is expanded into its real lots
+// here, so it can never show as one phantom combined row. Exact per-lot amounts
+// come from a stored split when one matches; otherwise the quantity is spread
+// evenly (Dec 2026, per Fikret: "it was settled, now sits back on a combined lot").
+function _expandComboLots(r, t){
+  if(!r || r.unassigned || !Array.isArray(r.lots)) return r;
+  if(!r.lots.some(function(l){ return /,/.test(String(l.lot||'')); })) return r;
+  var lc=_lotCacheFresh();
+  var rec=(lc.bySplit||{})[_normInvNum(t&&t.num)+'|'+((t&&t.itemId)||'')];
+  var out=[];
+  r.lots.forEach(function(l){
+    var name=String(l.lot||'');
+    if(!/,/.test(name)){ out.push(l); return; }
+    var parts=name.split(',').map(function(s){ return s.trim(); }).filter(Boolean);
+    if(rec && Array.isArray(rec.lots) && rec.lots.length===parts.length){
+      var recSet=rec.lots.map(function(x){ return String(x.lot).trim().toUpperCase(); }).sort().join('|');
+      var pSet=parts.map(function(s){ return s.toUpperCase(); }).sort().join('|');
+      if(recSet===pSet){ rec.lots.forEach(function(x){ out.push({lot:x.lot, qty:Math.abs(Number(x.qty)||0)}); }); return; }
+    }
+    var each=Math.abs(Number(l.qty)||0)/parts.length;
+    parts.forEach(function(s){ out.push({lot:s, qty:each}); });
+  });
+  return {lots:out, source:r.source};
+}
 function _effectiveTxnLots(t){
-  var r=_effectiveTxnLotsRaw(t);
+  var r=_expandComboLots(_effectiveTxnLotsRaw(t), t);
   if(!r||r.unassigned) return r;
   if(Array.isArray(r.lots)){
     var real=r.lots.filter(function(l){ return !_isUnknownLotName(l.lot); });

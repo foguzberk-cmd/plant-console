@@ -412,6 +412,51 @@ function readItemsTxnData() {
 function writeItemsTxnData(data) {
   return withItemsTxnLock(() => _writeItemsTxnUnlocked(data));
 }
+
+// ===== AUDIT LOG (Jan 2027) — who did what: logins, creates, edits, deletes =====
+// Kept in its OWN file (never in the hot /api/data payload), append-only with a
+// rotating cap so it can't grow unbounded on Render's small disk. Writing is
+// fire-and-forget from request handlers: recording an action must never block or
+// break the action itself.
+const AUDIT_FILE = path.join(DATA_DIR, 'audit-log.json');
+const AUDIT_KEEP_MAX = 8000;       // rotating cap (oldest dropped past this)
+let _auditLock = Promise.resolve();
+let _auditCache = null;
+function withAuditLock(fn) { const run = _auditLock.then(fn, fn); _auditLock = run.then(() => {}, () => {}); return run; }
+async function _readAuditUnlocked() {
+  if (_auditCache) return _auditCache;
+  try { const raw = await fs.promises.readFile(AUDIT_FILE, 'utf8'); const a = JSON.parse(raw || '[]'); _auditCache = Array.isArray(a) ? a : []; }
+  catch (e) { _auditCache = []; }
+  return _auditCache;
+}
+function readAuditLog() { return withAuditLock(_readAuditUnlocked); }
+// action: short dotted key — 'login', 'order.create', 'order.edit', 'order.delete',
+// 'lot.assign', 'item.hold', 'item.lots', ... target: what it acted on. details: a
+// short human sentence.
+function logAudit(req, session, action, target, details) {
+  try {
+    const entry = {
+      at: new Date().toISOString(),
+      user: (session && (session.name || session.email)) || '(anonymous)',
+      role: (session && session.role) || '',
+      action: String(action || '').slice(0, 40),
+      target: String(target == null ? '' : target).slice(0, 200),
+      details: details == null ? '' : String(details).slice(0, 500),
+      ip: req ? _clientIp(req) : ''
+    };
+    withAuditLock(async () => {
+      const log = await _readAuditUnlocked();
+      log.push(entry);
+      if (log.length > AUDIT_KEEP_MAX) log.splice(0, log.length - AUDIT_KEEP_MAX);
+      _auditCache = log;
+      const dir = path.dirname(AUDIT_FILE);
+      if (!fs.existsSync(dir)) await fs.promises.mkdir(dir, { recursive: true });
+      const tmp = AUDIT_FILE + '.tmp-' + process.pid + '-' + Date.now();
+      await fs.promises.writeFile(tmp, JSON.stringify(log));
+      await fs.promises.rename(tmp, AUDIT_FILE);
+    }).catch(() => {});
+  } catch (e) {}
+}
 // One-time migration: the very first read after this split ships, pull any
 // items/transactions still sitting in the OLD combined file over to the new
 // one, so existing installs don't just lose their whole item catalog. Runs
@@ -3410,6 +3455,32 @@ self.addEventListener('notificationclick',function(e){
   }
 
   // ===== Auth =====
+  // Audit log — who did what (logins, order/lot create-edit-delete). Admin only.
+  if (url === '/api/audit-log' && req.method === 'GET') {
+    const session = requireAdmin(req, res); if (!session) return;
+    try {
+      const q = (() => { try { return new URL(req.url, 'http://x').searchParams; } catch (e) { return new URLSearchParams(); } })();
+      const fUser = String(q.get('user') || '').trim().toLowerCase();
+      const fAction = String(q.get('action') || '').trim().toLowerCase();
+      const fText = String(q.get('q') || '').trim().toLowerCase();
+      const limit = Math.min(Math.max(parseInt(q.get('limit') || '500', 10) || 500, 1), 5000);
+      let log = (await readAuditLog()).slice();
+      if (fUser) log = log.filter(e => String(e.user || '').toLowerCase().includes(fUser));
+      if (fAction) log = log.filter(e => String(e.action || '').toLowerCase() === fAction || String(e.action || '').toLowerCase().startsWith(fAction + '.'));
+      if (fText) log = log.filter(e => (String(e.target || '') + ' ' + String(e.details || '')).toLowerCase().includes(fText));
+      const total = log.length;
+      const rows = log.slice(-limit).reverse(); // newest first
+      // distinct users & action prefixes for the UI filter dropdowns
+      const users = Array.from(new Set((await readAuditLog()).map(e => e.user).filter(Boolean))).sort();
+      const actions = Array.from(new Set((await readAuditLog()).map(e => e.action).filter(Boolean))).sort();
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache, no-store' });
+      res.end(JSON.stringify({ success: true, total, returned: rows.length, entries: rows, users, actions }));
+    } catch (e) {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: e.message }));
+    }
+    return;
+  }
   if (url === '/api/login' && req.method === 'POST') {
     try {
       const bodyStr = await readRequestBody(req);
@@ -3452,6 +3523,7 @@ self.addEventListener('notificationclick',function(e){
       }
       clearLoginRateLimit(email);
       const token = createSession(user);
+      logAudit(req, { name: user.name, email: user.email, role: user.role }, 'login', '', (user.name || user.email || '?') + ' signed in');
       // (Oct 2026) Flag commonly guessed PINs so the app can ask the user to
       // change it. The default admin account ships with 1234.
       const weakPin = WEAK_PINS.has(pin) || /^(\d)\1+$/.test(pin);
@@ -4366,7 +4438,9 @@ self.addEventListener('notificationclick',function(e){
         else delete all[txnId];
         return { data: Object.assign({}, current, { txnLots: all }) };
       });
-      console.log('[lots] ' + (session.name || '?') + ' ' + (unassigned ? 'marked as Unassigned' : lots.length ? 'set lot ' + lots.map(l => l.lot + (lots.length > 1 ? ' (' + l.qty + ')' : '')).join(' + ') : 'cleared the lot') + ' on ' + (txn.num || txnId) + ' — ' + txnId);
+      var _lotsWhat = (unassigned ? 'marked as Unassigned' : lots.length ? 'set lot ' + lots.map(l => l.lot + (lots.length > 1 ? ' (' + l.qty + ')' : '')).join(' + ') : 'cleared the lot');
+      console.log('[lots] ' + (session.name || '?') + ' ' + _lotsWhat + ' on ' + (txn.num || txnId) + ' — ' + txnId);
+      logAudit(req, session, 'lot.assign', 'Inv/Txn ' + (txn.num || txnId), _lotsWhat);
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache, no-store' });
       res.end(JSON.stringify({ success: true, entry }));
     } catch (e) { res.writeHead(400, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: e.message })); }
@@ -4398,6 +4472,7 @@ self.addEventListener('notificationclick',function(e){
         if (Object.keys(m).length) all[itemId] = m; else delete all[itemId];
         return { data: Object.assign({}, current, { heldLots: all }) };
       });
+      logAudit(req, session, 'lot.hold', 'Lot ' + lot, (held ? 'put ON HOLD' : 'released') + ' for item ' + itemId);
       res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ success: true, held: held }));
     } catch (e) { res.writeHead(500, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: e.message })); }
     return;
@@ -4506,6 +4581,7 @@ self.addEventListener('notificationclick',function(e){
       });
       if (!saved) { res.writeHead(404, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'Item not found.' })); return; }
       console.log('[lots] ' + (session.name || '?') + ' saved ' + lots.length + ' lot(s) for item ' + itemId);
+      logAudit(req, session, 'item.lots', 'item ' + itemId, 'declared ' + lots.length + ' lot balance(s)');
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache, no-store' });
       res.end(JSON.stringify({ success: true, entry: saved }));
     } catch (e) { res.writeHead(400, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: e.message })); }
@@ -5869,6 +5945,7 @@ self.addEventListener('notificationclick',function(e){
     const _who = String(_orderSession.name || _orderSession.email || 'Unknown user').slice(0, 80);
     let _dupInvoice = false;
     let _pushPrev = null, _pushWhat = null; // for portal notifications on existing-order edits
+    let _auditKind = '', _auditWhat = ''; // audit-log: what this save did
     try {
       const bodyStr = await readRequestBody(req);
       const body = JSON.parse(bodyStr || '{}');
@@ -6020,6 +6097,7 @@ self.addEventListener('notificationclick',function(e){
           if (what.length) {
             saved.editedBy = _who;
             saved.editedAt = new Date().toISOString();
+            _auditKind = 'order.edit'; _auditWhat = what.join('; ');
             saved.history.push({ by: _who, at: saved.editedAt, what: what });
             // Snapshot for a possible customer push (sent after the save
             // commits, so a notify failure can never block the order save).
@@ -6038,6 +6116,7 @@ self.addEventListener('notificationclick',function(e){
             if (!saved.invoiceDocNumber || orders.some(o => o && String(o.invoiceDocNumber || '').trim() === saved.invoiceDocNumber)) { _dupInvoice = true; return { skipWrite: true }; }
             saved.fromInvoice = true;
           }
+          _auditKind = 'order.create'; _auditWhat = (order.fromInvoice === true ? 'from QuickBooks invoice #' + saved.invoiceDocNumber : 'new order') + (saved.driver ? ' — driver ' + saved.driver : '');
           saved.history = [{ by: _who, at: saved.createdAt, what: [order.fromInvoice === true ? 'Order added from QuickBooks invoice #' + saved.invoiceDocNumber + (saved.driver ? ' — driver ' + saved.driver : '') : 'Order added'] }];
           orders.push(saved);
         }
@@ -6057,6 +6136,7 @@ self.addEventListener('notificationclick',function(e){
       }
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache, no-store, must-revalidate', 'Pragma': 'no-cache' });
       res.end(JSON.stringify({ success: true, order: saved }));
+      if (_auditKind && saved) logAudit(req, _orderSession, _auditKind, (saved.customer || 'Order') + (saved.poNumber ? ' · ' + saved.poNumber : '') + (saved.invoiceDocNumber ? ' · Inv #' + saved.invoiceDocNumber : ''), _auditWhat);
       // Fire-and-forget customer notification for a meaningful order change.
       // Response is already sent, so this never affects the save path.
       if (_pushPrev && saved && saved.customer) {
@@ -6070,7 +6150,8 @@ self.addEventListener('notificationclick',function(e){
     return;
   }
   if (url === '/api/data/delete-order' && req.method === 'POST') {
-    if (!requireAuth(req, res)) return;
+    const _delSession = requireAuth(req, res);
+    if (!_delSession) return;
     try {
       const bodyStr = await readRequestBody(req);
       const body = JSON.parse(bodyStr || '{}');
@@ -6079,13 +6160,18 @@ self.addEventListener('notificationclick',function(e){
         res.end(JSON.stringify({ error: 'Missing id' }));
         return;
       }
+      let _deleted = null;
       await updateSharedData(async (current) => {
+        _deleted = (current.orders || []).find(o => o && o.id === body.id) || null;
         const orders = (current.orders || []).filter(o => !(o && o.id === body.id));
         const tombstones = Array.isArray(current.deletedOrderIds) ? current.deletedOrderIds.slice() : [];
         if (!tombstones.includes(body.id)) tombstones.push(body.id);
         const cappedTombstones = tombstones.length > 5000 ? tombstones.slice(tombstones.length - 5000) : tombstones;
         return { data: Object.assign({}, current, { orders, deletedOrderIds: cappedTombstones }) };
       });
+      logAudit(req, _delSession, 'order.delete',
+        _deleted ? ((_deleted.customer || 'Order') + (_deleted.poNumber ? ' · ' + _deleted.poNumber : '') + (_deleted.invoiceDocNumber ? ' · Inv #' + _deleted.invoiceDocNumber : '')) : ('id ' + body.id),
+        _deleted ? ((_deleted.date || '') + (body.reason ? ' — ' + String(body.reason).slice(0, 80) : '')) : 'order not found (already gone)');
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache, no-store, must-revalidate', 'Pragma': 'no-cache' });
       res.end(JSON.stringify({ success: true }));
     } catch (e) {

@@ -23586,20 +23586,20 @@ function _lotCacheFresh(){
   // byFp keys on the QuickBooks docId; byFpNum keys on the invoice NUMBER as a
   // fallback — a sync can hand the same invoice a new docId (void+recreate, line
   // reorder, re-connect), and when it does the docId match misses even though the
-  // invoice number is unchanged. That was tying lots coming loose by themselves
-  // after a sync (Dec 2026). num-ambiguous lines (two identical lots on one
-  // invoice number) are dropped from byFpNum so it never guesses wrong.
-  var byFp={}, byFpNum={}, byFpNumBad={}, ids={}; transactions.forEach(function(t){ ids[t.id]=1; });
+  // invoice number is unchanged. When the SAME invoice line was settled more than
+  // once (each sync re-keys the entry, so several can share one invoice#+item+qty),
+  // keep the MOST RECENT assignment — dropping them all as "ambiguous" is what made
+  // a re-settled lot fall back to Unknown after a sync (Jan 2027, per Fikret).
+  var byFp={}, byFpNum={}, bySplit={};
+  function _lotEntryNewer(a,b){ return !b || String((a&&a.at)||'') >= String((b&&b.at)||''); }
   // bySplit: every stored MULTI-lot split (with its exact per-lot quantities),
   // keyed by invoice# + item, so a combined order-line string like "26252, 26316"
   // can recover the real split even after a sync broke the transaction's own tie
   // (txnLots entries are kept forever, just re-keyed) — Dec 2026.
-  var bySplit={};
   Object.keys(txnLots||{}).forEach(function(id){ var e=txnLots[id]; if(!e||!e.fp) return;
-    var k=e.fp.docId+'|'+e.fp.itemId+'|'+Number(e.fp.qty); if(!byFp[k]) byFp[k]=e;
-    if(e.fp.num){ var kn=_normInvNum(e.fp.num)+'|'+e.fp.itemId+'|'+Number(e.fp.qty);
-      if(byFpNum[kn]!==undefined||byFpNumBad[kn]){ byFpNumBad[kn]=1; delete byFpNum[kn]; } else byFpNum[kn]=e; }
-    if(e.fp.num && Array.isArray(e.lots) && e.lots.length>1){ var ks=_normInvNum(e.fp.num)+'|'+(e.fp.itemId||''); if(!bySplit[ks]) bySplit[ks]=e; }
+    var k=e.fp.docId+'|'+e.fp.itemId+'|'+Number(e.fp.qty); if(_lotEntryNewer(e,byFp[k])) byFp[k]=e;
+    if(e.fp.num){ var kn=_normInvNum(e.fp.num)+'|'+e.fp.itemId+'|'+Number(e.fp.qty); if(_lotEntryNewer(e,byFpNum[kn])) byFpNum[kn]=e; }
+    if(e.fp.num && Array.isArray(e.lots) && e.lots.length>1){ var ks=_normInvNum(e.fp.num)+'|'+(e.fp.itemId||''); if(_lotEntryNewer(e,bySplit[ks])) bySplit[ks]=e; }
   });
   _lotCache={key:key,baseline:baseline,orderLot:orderLot,byFp:byFp,byFpNum:byFpNum,bySplit:bySplit};
   return _lotCache;

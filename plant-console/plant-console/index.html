@@ -946,7 +946,8 @@ const ICON={
   settings:'<circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"/>',
   legal:'<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 13h6M9 17h6M9 9h1"/>',
   orders:'<rect x="1" y="3" width="15" height="13" rx="1"/><path d="M16 8h3.5a1 1 0 0 1 .9.55L22 12v4a1 1 0 0 1-1 1h-1"/><circle cx="6" cy="18.5" r="1.8"/><circle cx="17.5" cy="18.5" r="1.8"/>',
-  customers:'<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>'
+  customers:'<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+  activity:'<path d="M12 8v4l3 3"/><path d="M3.05 11a9 9 0 1 1 .5 4"/><path d="M3 4v5h5"/>'
 };
 const TYPE_ICON={
   cold:'<path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z"/>',
@@ -1030,7 +1031,8 @@ const SECTIONS=[
   {id:'orders',label:'Orders',kicker:'Fulfillment',title:'Orders',lede:'Customer orders — what, how much, and who\'s driving it.'},
   {id:'customers',label:'Customers',kicker:'Relationships',title:'Customers',lede:'Per-department customer allow-lists for the Scale Log\'s Customer dropdown, plus Sales Rep and Dun# assignment.'},
   {id:'settings',label:'Settings',kicker:'Configuration',title:'Settings',lede:'Storage locations, users, and system configuration for the entire console.'},
-  {id:'legal',label:'Legal Documents',kicker:'Compliance',title:'Legal Documents',lede:'Certificates, inspection records, HACCP plans, and licenses — stored, dated, and tracked for renewal.',empty:['No documents on file.','Upload and tag compliance records here to keep them in one place.']}
+  {id:'legal',label:'Legal Documents',kicker:'Compliance',title:'Legal Documents',lede:'Certificates, inspection records, HACCP plans, and licenses — stored, dated, and tracked for renewal.',empty:['No documents on file.','Upload and tag compliance records here to keep them in one place.']},
+  {id:'activity',label:'Activity Log',kicker:'Audit',title:'Activity Log',lede:'Who did what — logins, and every order, lot and item created, edited, or deleted. Admin only.',empty:['No activity recorded yet.','Actions will appear here as people sign in and work.']}
 ];
 
 let items=JSON.parse(localStorage.getItem('pc_items')||'[]');
@@ -4082,6 +4084,7 @@ const SECTION_VIEW_PERM={dashboard:'viewDashboard',items:'viewItems',transaction
 function buildNav(){
   nav.innerHTML='<div class="nav-kicker">Menu</div>';
   SECTIONS.forEach(s=>{
+    if(s.id==='activity' && !(currentUser&&currentUser.role==='admin')) return; // audit log is admin-only
     var vp=SECTION_VIEW_PERM[s.id];
     if(vp && !hasViewPerm(vp)) return; // no nav item at all for a section this user can't see
     const b=document.createElement('button');
@@ -4094,6 +4097,73 @@ function buildNav(){
   });
 }
 
+// ===== Activity Log (audit) — admin only (Jan 2027) ========================
+var _activityState={user:'',action:'',q:''};
+var _ACTION_LABEL={'login':'Signed in','order.create':'Order created','order.edit':'Order edited','order.delete':'Order DELETED','lot.assign':'Lot assigned','lot.hold':'Lot hold/release','item.lots':'Lot balances set'};
+function _activityActionBadge(a){
+  var label=_ACTION_LABEL[a]||a;
+  var col= a==='order.delete' ? '#c23b33' : (a==='login' ? 'var(--muted)' : (/^order\./.test(a)?'#1a7a3c':'var(--cold)'));
+  var bg = a==='order.delete' ? 'rgba(194,59,51,.10)' : (/^order\./.test(a)?'#e7f4ec':'var(--cold-soft)');
+  return '<span style="display:inline-block;padding:2px 9px;border-radius:10px;font-size:11px;font-weight:700;white-space:nowrap;color:'+col+';background:'+bg+'">'+esc(label)+'</span>';
+}
+function _activityFmtWhen(iso){
+  try{ var d=new Date(iso); return d.toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'})+' <span style="color:var(--muted)">'+d.toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'})+'</span>'; }
+  catch(e){ return esc(String(iso||'')); }
+}
+async function renderActivityLog(){
+  if(!(currentUser&&currentUser.role==='admin')){ view.innerHTML='<div class="empty"><div><h3>Admins only</h3><p>The activity log is available to admin accounts.</p></div></div>'; return; }
+  view.innerHTML='<div class="eyebrow">Audit</div><h2>Activity Log</h2><p class="lede">Who did what — logins, and every order, lot and item created, edited, or deleted.</p><div id="activityWrap"><div style="padding:24px;color:var(--muted)">Loading…</div></div>';
+  var wrap=document.getElementById('activityWrap');
+  try{
+    var params=new URLSearchParams();
+    if(_activityState.user) params.set('user',_activityState.user);
+    if(_activityState.action) params.set('action',_activityState.action);
+    if(_activityState.q) params.set('q',_activityState.q);
+    params.set('limit','1000');
+    var r=await fetch('/api/audit-log?'+params.toString(),{headers:{'Accept':'application/json'}});
+    var j=await r.json();
+    if(!r.ok||!j.success) throw new Error(j.error||('HTTP '+r.status));
+    var userOpts='<option value="">All users</option>'+(j.users||[]).map(function(u){ return '<option value="'+esc(u)+'"'+(u===_activityState.user?' selected':'')+'>'+esc(u)+'</option>'; }).join('');
+    var actOpts='<option value="">All actions</option>'+(j.actions||[]).map(function(a){ return '<option value="'+esc(a)+'"'+(a===_activityState.action?' selected':'')+'>'+esc(_ACTION_LABEL[a]||a)+'</option>'; }).join('');
+    var bar='<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:14px">'
+      +'<input id="actSearch" type="text" value="'+esc(_activityState.q)+'" placeholder="Search customer, PO, detail…" style="flex:1;min-width:200px;padding:8px 12px;border:1.5px solid var(--line);border-radius:8px;font-size:13px;background:var(--bg);color:var(--ink)">'
+      +'<select id="actUser" style="padding:8px 10px;border:1.5px solid var(--line);border-radius:8px;font-size:13px;background:var(--bg);color:var(--ink)">'+userOpts+'</select>'
+      +'<select id="actAction" style="padding:8px 10px;border:1.5px solid var(--line);border-radius:8px;font-size:13px;background:var(--bg);color:var(--ink)">'+actOpts+'</select>'
+      +'<button id="actRefresh" class="btn btn-sm">Refresh</button>'
+      +'<span style="font-size:12px;color:var(--muted)">'+(j.total||0)+' total'+((j.returned||0)<(j.total||0)?' · showing '+j.returned:'')+'</span>'
+      +'</div>';
+    var rows=(j.entries||[]).map(function(e){
+      return '<tr style="border-bottom:1px solid var(--line)">'
+        +'<td style="padding:8px 10px;font-size:12px;white-space:nowrap">'+_activityFmtWhen(e.at)+'</td>'
+        +'<td style="padding:8px 10px;font-size:12.5px;font-weight:600;white-space:nowrap">'+esc(e.user||'')+(e.role==='admin'?' <span style="font-size:10px;color:var(--cold)">admin</span>':'')+'</td>'
+        +'<td style="padding:8px 10px">'+_activityActionBadge(e.action)+'</td>'
+        +'<td style="padding:8px 10px;font-size:12.5px">'+esc(e.target||'')+'</td>'
+        +'<td style="padding:8px 10px;font-size:12px;color:var(--muted)">'+esc(e.details||'')+'</td>'
+        +'<td style="padding:8px 10px;font-size:11px;color:var(--muted);white-space:nowrap">'+esc(e.ip||'')+'</td>'
+        +'</tr>';
+    }).join('');
+    var table=(j.entries&&j.entries.length)
+      ? '<div style="overflow:auto;border:1px solid var(--line);border-radius:10px"><table style="width:100%;border-collapse:collapse"><thead><tr style="background:var(--panel);text-align:left">'
+        +'<th style="padding:9px 10px;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)">When</th>'
+        +'<th style="padding:9px 10px;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)">User</th>'
+        +'<th style="padding:9px 10px;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)">Action</th>'
+        +'<th style="padding:9px 10px;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)">What</th>'
+        +'<th style="padding:9px 10px;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)">Detail</th>'
+        +'<th style="padding:9px 10px;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)">IP</th>'
+        +'</tr></thead><tbody>'+rows+'</tbody></table></div>'
+      : '<div style="padding:28px;text-align:center;color:var(--muted);font-size:13px">No activity matches these filters.</div>';
+    wrap.innerHTML=bar+table;
+    var reload=function(){ _activityState.q=(document.getElementById('actSearch')||{}).value||''; _activityState.user=(document.getElementById('actUser')||{}).value||''; _activityState.action=(document.getElementById('actAction')||{}).value||''; renderActivityLog(); };
+    var si=document.getElementById('actSearch'); if(si) si.onkeydown=function(ev){ if(ev.key==='Enter') reload(); };
+    var ru=document.getElementById('actUser'); if(ru) ru.onchange=reload;
+    var ra=document.getElementById('actAction'); if(ra) ra.onchange=reload;
+    var rb=document.getElementById('actRefresh'); if(rb) rb.onclick=reload;
+  }catch(e){
+    wrap.innerHTML='<div style="padding:24px;color:#c23b33;font-size:13px">Couldn\u2019t load the activity log: '+esc(e.message||'error')+'</div>';
+  }
+}
+window.renderActivityLog=renderActivityLog;
+
 var currentSectionId=null;
 function select(id){
   _routeHold++;
@@ -4102,6 +4172,7 @@ function select(id){
 }
 function _selectImpl(id){
   if(!_inBackNav) _hideBack(); // any manual navigation retires a pending Back target
+  if(id==='activity' && !(currentUser&&currentUser.role==='admin')) id='dashboard'; // audit log is admin-only
   var vp=SECTION_VIEW_PERM[id];
   if(vp && !hasViewPerm(vp)){
     id='dashboard';
@@ -4133,6 +4204,7 @@ function _selectImpl(id){
   else if(id==='customers'){ renderCustomersPage(); pollCustomersFromServer(); }
   else if(id==='orders') renderOrdersPage();
   else if(id==='legal') renderLegalPage();
+  else if(id==='activity') renderActivityLog();
   else view.innerHTML=`<div class="eyebrow">${s.kicker}</div><h2>${s.title}</h2><p class="lede">${s.lede}</p><div class="empty"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${ICON[id]}</svg></div><div><h3>${s.empty[0]}</h3><p>${s.empty[1]}</p></div></div>`;
   view.focus({preventScroll:true});
   // The section above just rendered from whatever's already local/cached, so
